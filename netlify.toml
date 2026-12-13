@@ -1,0 +1,171 @@
+# Netlify: publish the site/ folder as-is (no build step).
+[build]
+  publish = "site"
+
+# Browser hardening. The enforcing policy is only the three directives that
+# cannot block a script, a font, or a connection the pages already use.
+# Camera, microphone, and geolocation are not used anywhere in site/.
+# The report-only policy lists every origin the pages load:
+#   scripts: this site, and the pinned supabase-js file on cdn.jsdelivr.net
+#   styles: this site, inline style attributes, fonts.googleapis.com
+#   fonts: this site, the qbank file's embedded data: fonts, fonts.gstatic.com
+#   connections: this site, the Supabase project (https and wss), and the
+#   font hosts used by preconnect
+# The department site does not publish the old public forms. Those paths
+# redirect (see below) and are not served from this folder.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+    Content-Security-Policy = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    Content-Security-Policy-Report-Only = "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://eprpimkbcwjqjoxirngd.supabase.co wss://eprpimkbcwjqjoxirngd.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com; form-action 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+
+# Department site on kkuh-cap-hub.netlify.app only.
+# Moved public links go to the same path and query on capsychiatry.org.
+# 302 for now. On Day 6 change status to 301 (permanent).
+# force = true so a leftover file cannot win. Other hosts are not redirected,
+# so capsychiatry.org cannot loop if this file is ever published there.
+# In-app hashes (#refill, ?page=places) are forwarded by site/dept-forward.js.
+
+[[redirects]]
+  from = "/resources"
+  to = "https://capsychiatry.org/resources"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/resources.html"
+  to = "https://capsychiatry.org/resources.html"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/family-directory"
+  to = "https://capsychiatry.org/family-directory"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/family-directory.html"
+  to = "https://capsychiatry.org/family-directory.html"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/places"
+  to = "https://capsychiatry.org/places"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/places.html"
+  to = "https://capsychiatry.org/places.html"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/new-referral"
+  to = "https://capsychiatry.org/new-referral"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/new-referral.html"
+  to = "https://capsychiatry.org/new-referral.html"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/refill"
+  to = "https://capsychiatry.org/refill"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/refill.html"
+  to = "https://capsychiatry.org/refill.html"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/osce"
+  to = "https://capsychiatry.org/osce"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/osce/*"
+  to = "https://capsychiatry.org/osce/:splat"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/results"
+  to = "https://capsychiatry.org/results"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/results/*"
+  to = "https://capsychiatry.org/results/:splat"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/soe-self-training"
+  to = "https://capsychiatry.org/soe-self-training"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/soe-self-training/*"
+  to = "https://capsychiatry.org/soe-self-training/:splat"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/qbank"
+  to = "https://capsychiatry.org/qbank"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/qbank/*"
+  to = "https://capsychiatry.org/qbank/:splat"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/data/family-resources"
+  to = "https://capsychiatry.org/data/family-resources"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
+
+[[redirects]]
+  from = "/data/family-resources/*"
+  to = "https://capsychiatry.org/data/family-resources/:splat"
+  status = 302
+  force = true
+  conditions = {Host = ["kkuh-cap-hub.netlify.app"]}
