@@ -1026,6 +1026,14 @@
     if (MOVED_PAGES.indexOf(UI.page) >= 0) {
       if (!deptForward(UI.page)) UI.page = 'home';
     }
+    // My submissions is the resident's own list. An admin, or anyone else, goes home with no warning.
+    if (UI.page === 'mine' && !(ME.role === 'resident' && ME.memberId) && !pageAdded('mine')) {
+      UI.page = 'home';
+      try {
+        const raw = (location.hash || '').replace(/^#\/?/, '').split('?')[0].split('/')[0];
+        if (raw === 'mine') history.replaceState(null, '', location.pathname + location.search + '#home');
+      } catch { /* ignore */ }
+    }
     const askedFirst = UI.page;
     const ms = monthsList();
     if (!UI.month || (ms.length && !ms.includes(UI.month))) UI.month = defaultMonth();
@@ -1036,7 +1044,6 @@
     if (UI.page === 'intake' && !canIntake() && !pageAdded('intake')) UI.page = 'home';
     if (UI.page === 'panel' && !canPanel() && !pageAdded('panel')) UI.page = 'home';
     if (UI.page === 'queries' && !canQuery() && !pageAdded('queries')) UI.page = 'home';
-    if (UI.page === 'mine' && !(ME.role === 'resident' && ME.memberId) && !pageAdded('mine')) UI.page = 'home';
     const asked = UI.page;
     const osceWait = (asked === 'osce' || asked === 'results') && !isAdmin() && !ME.osceChecked;
     const soeWait = asked === 'soe-self-training' && !isAdmin() && (!ME.osceChecked || !ME.soeChecked);

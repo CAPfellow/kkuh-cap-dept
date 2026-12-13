@@ -19,13 +19,19 @@
     var part = text.split('/')[0];
     return MOVED[part] ? part : '';
   }
+  var path = String(location.pathname || '');
+  var pathPage = pageOf(path);
+  // A real path such as /osce/station/… keeps that path and query. The server
+  // redirect does the same. This runs only if the page was still served here.
+  if (pathPage && path !== '/' && path !== '/index.html') {
+    location.replace(DEST + path + (location.search || '') + (location.hash || ''));
+    return;
+  }
   var hashPage = pageOf((location.hash || '').replace(/^#\/?/, ''));
   var queryPage = '';
   try { queryPage = pageOf(new URLSearchParams(location.search).get('page') || ''); } catch (e) { queryPage = ''; }
-  var path = String(location.pathname || '');
-  var pathPage = pageOf(path);
-  if (!hashPage && !queryPage && !pathPage) return;
+  if (!hashPage && !queryPage) return;
   var hash = location.hash || '';
-  if (!hash && (queryPage || pathPage)) hash = '#' + (queryPage || pathPage);
+  if (!hash && queryPage) hash = '#' + queryPage;
   location.replace(DEST + '/' + (location.search || '') + hash);
 })();
