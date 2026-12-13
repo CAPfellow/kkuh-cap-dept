@@ -1,6 +1,6 @@
 -- Department Supabase schema for KKUH CAP Hub.
 -- Fresh project only. Do not run this on the live capsychiatry.org database.
--- TODO: project ref odlrbcsfmqzzjtmcjvia. An agent must not apply this file.
+-- TODO: project ref odlrbcsfmqzzjtmcjvia. Apply this file only with the owner's approval.
 --
 -- Derived from database/schema.sql, then the kept objects in:
 --   database/2026-10-10-email-notifications.sql  (email helpers, period_on, clinic_residents, clinic_next)
@@ -18,25 +18,26 @@
 -- Day 5 data copy (profiles and auth.users are NOT copied; people register again):
 --   members
 --   config keys: settings, clinics, fixed, rosters, orders, access, clcover,
---     fellowTrack, reminders, email, clCountAdjust, pagesSplit.
+--     fellowTrack, reminders, email, clCountAdjust, groupTherapy, pagesSplit.
 --     Do not copy config.slack. Clear activePages and activePagesMine (set off to [])
 --     so a page hidden on the old site is not hidden here with no Active pages panel.
---   records where type in ('case','consult','clinicnew','leave','topic')
---     NOT cl, report, excuse, cosign, or any other type.
+--   records where type in ('case','consult','clinicnew','leave','topic','cl')
+--     NOT report, excuse, or cosign.
+--     Monthly CL Counts writes type cl from its Add a CL case button, and reads
+--     config.clCountAdjust. Group therapy holds are config.groupTherapy only.
 --   oncall, periods, presentations, pres_swap_log, clinic_edits
 --   fellow_leave, fellow_consult, fellow_report
 --   training_services, training_service_providers, provider_sessions, resident_service_visits
 --   reminder_sent (history only), assigned_task (home tasks)
 --   storage bucket presentations (the slide files)
--- Monthly CL Counts reads type cl rows. Those rows are not in this copy, so the
--- page shows the hand adjustments in config.clCountAdjust and zeros elsewhere
--- unless that decision is changed before the copy.
 -- Old submitted_by and created_by ids will not match the new accounts.
 
 
 -- KKUH CAP Hub: database setup for Supabase
 -- Run this whole file once: Supabase dashboard > SQL Editor > New query > paste > Run.
 -- It is safe to run again: it only creates what is missing and refreshes the rules.
+
+begin;
 
 create extension if not exists pgcrypto;
 
@@ -320,7 +321,6 @@ create or replace function public.admin_set_profile(p_user uuid, p_role text, p_
 language plpgsql security definer set search_path = public as $$
 declare
   old_role text;
-  acct_email text;
 begin
   if public.app_role() <> 'admin' then
     raise exception 'Only the admin can change accounts.' using errcode = '42501';
@@ -332,7 +332,7 @@ begin
      and (select count(*) from public.profiles where role = 'admin') <= 1 then
     raise exception 'You are the only admin. Make someone else admin first.';
   end if;
-  select role, email into old_role, acct_email from public.profiles where user_id = p_user;
+  select role into old_role from public.profiles where user_id = p_user;
   if old_role is null then
     raise exception 'That account no longer exists.';
   end if;
@@ -344,19 +344,6 @@ begin
            access_remove = case when old_role is distinct from 'trainee' then '{}' else access_remove end,
            has_mcq_access = case when old_role is distinct from 'trainee' then true else has_mcq_access end
      where user_id = p_user;
-    if old_role is distinct from 'trainee' then
-      if exists (select 1 from public.osce_examinees e where e.user_id = p_user) then
-        update public.osce_examinees set has_osce_access = true where user_id = p_user;
-      else
-        insert into public.osce_examinees (user_id, display_name, email, has_osce_access)
-        values (
-          p_user,
-          coalesce(nullif(split_part(coalesce(acct_email, ''), '@', 1), ''), 'Trainee'),
-          nullif(acct_email, ''),
-          true
-        );
-      end if;
-    end if;
   else
     update public.profiles
        set role = p_role,
@@ -365,9 +352,6 @@ begin
            access_remove = case when old_role is distinct from p_role then '{}' else access_remove end,
            has_mcq_access = case when old_role = 'trainee' then false else has_mcq_access end
      where user_id = p_user;
-    if old_role = 'trainee' then
-      update public.osce_examinees set has_osce_access = false where user_id = p_user;
-    end if;
   end if;
 end $$;
 
@@ -562,8 +546,8 @@ $$;
 
 
 -- The signed-in account's pages: the role's list, plus access_add, minus access_remove.
--- plpgsql so a fresh database can create this before osce_examinees exists.
--- A language sql body is checked at creation time and would stop the file there.
+-- plpgsql: the trainee branch used to read osce_examinees. Those pages are not
+-- in this schema, so OSCE and results stay closed without that table.
 create or replace function public.app_page(p_page text) returns boolean
 language plpgsql stable security definer set search_path = public as $$
 declare
@@ -577,10 +561,7 @@ begin
          and not coalesce(p.locked, false)
     ) then
       case
-        when p_page in ('osce', 'results') then exists (
-          select 1 from public.osce_examinees e
-           where e.user_id = auth.uid() and e.has_osce_access
-        )
+        when p_page in ('osce', 'results') then false
         when p_page = 'mcq' then exists (
           select 1 from public.profiles p
            where p.user_id = auth.uid()
@@ -1352,20 +1333,7 @@ end $$;
 revoke all on function public.touch_updated_at() from public, anon, authenticated;
 
 
-do $$
-declare
-  t text;
-begin
-  foreach t in array array[
-    'osce_settings', 'osce_examinees', 'osce_topics',
-    'osce_stations', 'osce_live_sessions', 'osce_attempts'
-  ]
-  loop
-    execute format('revoke all on public.%I from public, anon, authenticated', t);
-    execute format('grant select, insert, update, delete on public.%I to authenticated', t);
-    execute format('alter table public.%I enable row level security', t);
-  end loop;
-end $$;
+-- The department schema does not create the OSCE tables, so there is nothing to grant.
 
 
 
@@ -1933,10 +1901,8 @@ create trigger config_strip_role_svc
 -- soe_attempts stores one finished run: the examinee, the station id from the
 -- JSON file, and each question's Pass/Fail plus the seconds on the stopwatch.
 
-begin;
 
 
-commit;
 
 
 -- NOT APPLIED. Same objects as database/2026-11-30-perplexity-work.sql.
@@ -1947,12 +1913,10 @@ commit;
 -- Then run the seed files (see the pull request). One transaction.
 -- Does not change any existing table, policy or function. Does not send mail.
 
-begin;
 
 set local lock_timeout = '3s';
 
 
-commit;
 
 
 
@@ -1962,9 +1926,25 @@ commit;
 -- Does not change cap-monday-mail or send_monday_mail.
 -- Does not send mail while this file is running.
 
-create extension if not exists pg_cron;
+-- Supabase already has these. A database without the extension files continues;
+-- a local test stubs the cron and net schemas instead.
+do $ext$
+begin
+  create extension if not exists pg_cron;
+exception
+  when undefined_file or feature_not_supported then
+    raise notice 'pg_cron is not installed in this database';
+end
+$ext$;
 
-create extension if not exists pg_net;
+do $ext$
+begin
+  create extension if not exists pg_net;
+exception
+  when undefined_file or feature_not_supported then
+    raise notice 'pg_net is not installed in this database';
+end
+$ext$;
 
 
 -- ---------------------------------------------------------------- settings
@@ -3198,7 +3178,6 @@ grant execute on function public.swap_monday_activities(text, text, text) to aut
 -- not pending or locked can read it. Only the admin can write config.
 -- The trigger drops "settings" from the off list.
 
-begin;
 
 set local lock_timeout = '3s';
 
@@ -3277,10 +3256,7 @@ begin
          and not coalesce(p.locked, false)
     ) then
       case
-        when p_page in ('osce', 'results') then exists (
-          select 1 from public.osce_examinees e
-           where e.user_id = auth.uid() and e.has_osce_access
-        )
+        when p_page in ('osce', 'results') then false
         when p_page = 'mcq' then exists (
           select 1 from public.profiles p
            where p.user_id = auth.uid()
@@ -3702,7 +3678,6 @@ create or replace function public.admin_set_profile(p_user uuid, p_role text, p_
 language plpgsql security definer set search_path = public as $$
 declare
   old_role text;
-  acct_email text;
 begin
   if public.app_role() <> 'admin' then
     raise exception 'Only the admin can change accounts.' using errcode = '42501';
@@ -3717,7 +3692,7 @@ begin
      and (select count(*) from public.profiles where role = 'admin') <= 1 then
     raise exception 'You are the only admin. Make someone else admin first.';
   end if;
-  select role, email into old_role, acct_email from public.profiles where user_id = p_user;
+  select role into old_role from public.profiles where user_id = p_user;
   if old_role is null then
     raise exception 'That account no longer exists.';
   end if;
@@ -3729,19 +3704,6 @@ begin
            access_remove = case when old_role is distinct from 'trainee' then '{}' else access_remove end,
            has_mcq_access = case when old_role is distinct from 'trainee' then true else has_mcq_access end
      where user_id = p_user;
-    if old_role is distinct from 'trainee' then
-      if exists (select 1 from public.osce_examinees e where e.user_id = p_user) then
-        update public.osce_examinees set has_osce_access = true where user_id = p_user;
-      else
-        insert into public.osce_examinees (user_id, display_name, email, has_osce_access)
-        values (
-          p_user,
-          coalesce(nullif(split_part(coalesce(acct_email, ''), '@', 1), ''), 'Trainee'),
-          nullif(acct_email, ''),
-          true
-        );
-      end if;
-    end if;
   else
     update public.profiles
        set role = p_role,
@@ -3750,9 +3712,6 @@ begin
            access_remove = case when old_role is distinct from p_role then '{}' else access_remove end,
            has_mcq_access = case when old_role = 'trainee' then false else has_mcq_access end
      where user_id = p_user;
-    if old_role = 'trainee' then
-      update public.osce_examinees set has_osce_access = false where user_id = p_user;
-    end if;
   end if;
 end $$;
 
@@ -3802,21 +3761,6 @@ begin
       ('presentations', 'all', 'public.page_is_active(''pres'')'),
       ('pres_swap_log', 'all', 'public.page_is_active(''pres'')'),
       ('records', 'all', 'public.page_is_active(public.record_page(type))'),
-      ('library', 'all', 'public.page_is_active(''files'')'),
-      ('inref', 'all', 'public.page_is_active(''inref'')'),
-      ('intake', 'all', 'public.page_is_active(''intake'')'),
-      ('places', 'all', 'public.page_is_active(''places'')'),
-      ('slack_routes', 'all', 'public.page_is_active(''slack'')'),
-      ('panel', 'all', 'public.page_is_active(''panel'')'),
-      ('panel_grant', 'all', 'public.page_is_active(''panel'')'),
-      ('report_req', 'all', 'public.page_is_active(''reports'')'),
-      ('queries', 'all', 'public.page_is_active(''queries'')'),
-      ('waits', 'all', 'public.page_is_active(''waits'')'),
-      ('clinic_slot', 'all', 'public.page_is_active(''slots'')'),
-      ('admin_case', 'all', 'public.page_is_active(''mylog'')'),
-      ('admin_task', 'all', 'public.page_is_active(''mytask'')'),
-      ('family_resource', 'select', 'public.page_is_active(''resources'')'),
-      ('family_resource', 'delete', 'public.page_is_active(''resources'')'),
       ('fellow_leave', 'all', 'public.page_is_active(''fellowleave'')'),
       ('fellow_consult', 'all', 'public.page_is_active(''fellowconsult'')'),
       ('fellow_report', 'all', 'public.page_is_active(''fellowreport'')'),
@@ -3824,29 +3768,6 @@ begin
       ('training_service_providers', 'all', 'public.page_is_active(''svc'')'),
       ('provider_sessions', 'all', 'public.page_is_active(''svc'')'),
       ('resident_service_visits', 'all', 'public.page_is_active(''svc'')'),
-      ('osce_settings', 'all', 'public.page_is_active(''osce'')'),
-      ('osce_topics', 'all', 'public.page_is_active(''osce'')'),
-      ('osce_stations', 'all', 'public.page_is_active(''osce'')'),
-      ('osce_live_sessions', 'all', 'public.page_is_active(''osce'')'),
-      ('osce_suggested_answers', 'all', 'public.page_is_active(''osce'')'),
-      ('osce_attempts', 'all', 'public.page_is_active(''osce'') or public.page_is_active(''results'')'),
-      ('osce_examinees', 'all', 'public.page_is_active(''osce'') or public.page_is_active(''results'') or public.page_is_active(''trainees'') or public.page_is_active(''soe-self-training'')'),
-      ('mcq_questions', 'all', 'public.page_is_active(''mcq'')'),
-      ('mcq_examinee_attempts', 'all', 'public.page_is_active(''mcq'')'),
-      ('mcq_peer_reviews', 'all', 'public.page_is_active(''mcq'')'),
-      ('mcq_book_questions', 'all', 'public.page_is_active(''mcq'')'),
-      ('mcq_book_attempts', 'all', 'public.page_is_active(''mcq'')'),
-      ('alameera_batches', 'all', 'public.page_is_active(''mcq'')'),
-      ('alameera_attempts', 'all', 'public.page_is_active(''mcq'')'),
-      ('perplexity_versions', 'all', 'public.page_is_active(''mcq'')'),
-      ('perplexity_attempts', 'all', 'public.page_is_active(''mcq'')'),
-      ('soe_stations', 'all', 'public.page_is_active(''soe-self-training'')'),
-      ('soe_attempts', 'all', 'public.page_is_active(''soe-self-training'')'),
-      ('app_settings', 'all', 'public.page_is_active(''soe-self-training'')'),
-      ('trainee_roster', 'all', 'public.page_is_active(''trainees'')'),
-      ('resources_confirm_items', 'select', 'public.page_is_active(''rconfirm'')'),
-      ('resources_confirm_meta', 'select', 'public.page_is_active(''rconfirm'')'),
-      ('resources_confirm_decisions', 'select', 'public.page_is_active(''rconfirm'')'),
       ('profiles', 'all', 'public.page_is_active(''accounts'') or user_id = auth.uid()')
     ) as v(tbl, cmd, expr)
   loop
@@ -3871,7 +3792,6 @@ end
 $policies$;
 
 
-commit;
 
 
 -- ============================================================ Substance and Forensic question bank
@@ -3883,12 +3803,10 @@ commit;
 -- database/2026-12-01-active-pages.sql. Then run the two 2026-12-11 seed files. One transaction.
 -- Does not change any existing table, policy or function. Does not send mail. No triggers.
 
-begin;
 
 set local lock_timeout = '3s';
 
 
-commit;
 
 
 -- ============================================================ Question bank Exam mode
@@ -3914,12 +3832,10 @@ commit;
 --   * mcq_exam_attempts holds one row per exam (history, scores). No keys in it.
 --     Read access follows the Practice pattern: mcq_can_use_examinee().
 
-begin;
 
 set local lock_timeout = '3s';
 
 
-commit;
 
 
 -- Active pages split (2026-12-18). Same statements as database/2026-12-18-active-pages-split.sql.
@@ -3970,7 +3886,6 @@ commit;
 -- This does not replace the records policies. type = cl stays unreadable by
 -- cliniccoord and rescoord.
 
-begin;
 
 set local lock_timeout = '3s';
 
@@ -4376,10 +4291,7 @@ begin
          and not coalesce(p.locked, false)
     ) then
       case
-        when p_page in ('osce', 'results') then exists (
-          select 1 from public.osce_examinees e
-           where e.user_id = auth.uid() and e.has_osce_access
-        )
+        when p_page in ('osce', 'results') then false
         when p_page = 'mcq' then exists (
           select 1 from public.profiles p
            where p.user_id = auth.uid()
@@ -4509,7 +4421,6 @@ begin
 end $function$;
 
 
-commit;
 
 
 -- ============================================================ security hardening (2026-12-19)
@@ -4519,7 +4430,6 @@ commit;
 -- The owner runs the dated file on an existing database. This section keeps a
 -- fresh run of schema.sql on the same rules.
 
-begin;
 
 set local lock_timeout = '3s';
 
@@ -4529,69 +4439,15 @@ set local statement_timeout = '180s';
 alter table public.profiles add column if not exists slack_nonce_at timestamptz;
 
 
--- Anonymous and non-admin public-form inserts. Coordinator intake and nurse
--- clinic requests are not counted. The admin (and a personal assistant, because
--- app_role() returns admin) is not counted. One multi-row insert that would
--- pass the cap is rejected as a whole, so the Slack triggers do not fire.
+-- The department schema has no public places, intake, clinic-request, or
+-- family-resource table, so this trigger does not count those rows.
 create or replace function public.public_form_throttle() returns trigger
 language plpgsql
 security definer
 set search_path = public
 as $$
-declare
-  n int;
-  lim int;
-  lock_key bigint;
 begin
-  -- Read source only on the tables that have it. A combined AND still looks up the field.
-  if tg_table_name = 'intake' then
-    if new.source is distinct from 'public' then
-      return new;
-    end if;
-  elsif tg_table_name = 'clinic_req' then
-    if new.source is distinct from 'public' then
-      return new;
-    end if;
-  end if;
-  if public.app_role() = 'admin' then
-    return new;
-  end if;
-  -- The browser must not choose this time. A past value would skip the cap,
-  -- and a far-future value would keep counting until that date.
-  new.submitted_at := now();
-  if tg_table_name = 'places' then
-    lim := 30;
-    lock_key := 8412001;
-  elsif tg_table_name = 'intake' then
-    lim := 40;
-    lock_key := 8412002;
-  elsif tg_table_name = 'clinic_req' then
-    lim := 40;
-    lock_key := 8412003;
-  elsif tg_table_name = 'family_resource' then
-    lim := 60;
-    lock_key := 8412004;
-  else
-    return new;
-  end if;
-  perform pg_advisory_xact_lock(lock_key);
-  if tg_table_name = 'places' then
-    select count(*) into n from public.places
-     where submitted_at > now() - interval '10 minutes';
-  elsif tg_table_name = 'intake' then
-    select count(*) into n from public.intake
-     where source = 'public' and submitted_at > now() - interval '10 minutes';
-  elsif tg_table_name = 'clinic_req' then
-    select count(*) into n from public.clinic_req
-     where source = 'public' and submitted_at > now() - interval '10 minutes';
-  else
-    select count(*) into n from public.family_resource
-     where submitted_at > now() - interval '10 minutes';
-  end if;
-  if n >= lim then
-    raise exception 'Too many submissions just now. Please wait a few minutes and try again.'
-      using errcode = 'check_violation';
-  end if;
+  -- Places, intake, clinic requests, and family resources are not in this schema.
   return new;
 end $$;
 
@@ -4704,7 +4560,6 @@ create trigger fellow_report_stamp before insert on public.fellow_report
   for each row execute function public.fellow_stamp_creator();
 
 
-commit;
 
 
 -- ============================================================ dated clinic changes (2026-12-20)
@@ -4714,7 +4569,6 @@ commit;
 -- in the dated file, because those functions are created by later migrations.
 -- The owner runs the dated file on an existing database.
 
-begin;
 
 set local lock_timeout = '3s';
 
@@ -4958,7 +4812,6 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 
-commit;
 
 
 -- -------- email helpers and schedule functions the kept pages call --------
@@ -5962,3 +5815,5 @@ grant execute on function public.service_visits_send_preview(date, text) to auth
 grant execute on function public.service_visits_send(text, text, text, date, text) to authenticated;
 
 -- commit;
+
+commit;
