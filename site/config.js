@@ -2,11 +2,12 @@
 // The anon key is meant to be public. Row-level security protects the data.
 // Never put the service_role / secret key in this file or anywhere under site/.
 //
-// TODO (Day 5): point these two values at the department Supabase project
-// ref odlrbcsfmqzzjtmcjvia (URL https://odlrbcsfmqzzjtmcjvia.supabase.co and that
-// project's anon / publishable key). Leave the current project values until that
-// switch. Do not change the live capsychiatry.org project from this branch.
+// Day 5: this file points at the department project, ref odlrbcsfmqzzjtmcjvia.
+// PLACEHOLDER: the department publishable/anon key was not in the handoff or
+// the connected Supabase account. Replace PASTE_DEPARTMENT_PUBLISHABLE_KEY
+// with that project's publishable key before the site is used. Do not put the
+// service_role key here.
 window.APP_CONFIG = {
-  supabaseUrl: 'https://eprpimkbcwjqjoxirngd.supabase.co',
-  supabaseAnonKey: 'sb_publishable_OnD1Fs6gqaX_EqBQs3QD0A_ytF2_avI',
+  supabaseUrl: 'https://odlrbcsfmqzzjtmcjvia.supabase.co',
+  supabaseAnonKey: 'PASTE_DEPARTMENT_PUBLISHABLE_KEY',
 };
