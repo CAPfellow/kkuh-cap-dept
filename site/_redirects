@@ -1,0 +1,35 @@
+# Department site only. These rules match kkuh-cap-hub.netlify.app.
+# 302 for now. On Day 6 change 302! to 301! (permanent).
+# The same rules are in netlify.toml. Query strings are kept by Netlify.
+# In-app hashes (#refill, ?page=places) are forwarded by site/dept-forward.js.
+
+/resources              https://capsychiatry.org/resources              302!  Host=kkuh-cap-hub.netlify.app
+/resources.html         https://capsychiatry.org/resources.html         302!  Host=kkuh-cap-hub.netlify.app
+/family-directory       https://capsychiatry.org/family-directory       302!  Host=kkuh-cap-hub.netlify.app
+/family-directory.html  https://capsychiatry.org/family-directory.html  302!  Host=kkuh-cap-hub.netlify.app
+/places                 https://capsychiatry.org/places                 302!  Host=kkuh-cap-hub.netlify.app
+/places.html            https://capsychiatry.org/places.html            302!  Host=kkuh-cap-hub.netlify.app
+/new-referral           https://capsychiatry.org/new-referral           302!  Host=kkuh-cap-hub.netlify.app
+/new-referral.html      https://capsychiatry.org/new-referral.html      302!  Host=kkuh-cap-hub.netlify.app
+/refill                 https://capsychiatry.org/refill                 302!  Host=kkuh-cap-hub.netlify.app
+/refill.html            https://capsychiatry.org/refill.html            302!  Host=kkuh-cap-hub.netlify.app
+/osce                   https://capsychiatry.org/osce                   302!  Host=kkuh-cap-hub.netlify.app
+/osce/*                 https://capsychiatry.org/osce/:splat            302!  Host=kkuh-cap-hub.netlify.app
+/results                https://capsychiatry.org/results                302!  Host=kkuh-cap-hub.netlify.app
+/results/*              https://capsychiatry.org/results/:splat         302!  Host=kkuh-cap-hub.netlify.app
+/soe-self-training      https://capsychiatry.org/soe-self-training      302!  Host=kkuh-cap-hub.netlify.app
+/soe-self-training/*    https://capsychiatry.org/soe-self-training/:splat 302!  Host=kkuh-cap-hub.netlify.app
+/qbank                  https://capsychiatry.org/qbank                  302!  Host=kkuh-cap-hub.netlify.app
+/qbank/*                https://capsychiatry.org/qbank/:splat           302!  Host=kkuh-cap-hub.netlify.app
+/data/family-resources  https://capsychiatry.org/data/family-resources  302!  Host=kkuh-cap-hub.netlify.app
+/data/family-resources/ https://capsychiatry.org/data/family-resources/ 302!  Host=kkuh-cap-hub.netlify.app
+/data/family-resources/* https://capsychiatry.org/data/family-resources/:splat 302!  Host=kkuh-cap-hub.netlify.app
+/resources/             https://capsychiatry.org/resources/             302!  Host=kkuh-cap-hub.netlify.app
+/family-directory/      https://capsychiatry.org/family-directory/      302!  Host=kkuh-cap-hub.netlify.app
+/places/                https://capsychiatry.org/places/                302!  Host=kkuh-cap-hub.netlify.app
+/new-referral/          https://capsychiatry.org/new-referral/          302!  Host=kkuh-cap-hub.netlify.app
+/refill/                https://capsychiatry.org/refill/                302!  Host=kkuh-cap-hub.netlify.app
+/osce/                  https://capsychiatry.org/osce/                  302!  Host=kkuh-cap-hub.netlify.app
+/results/               https://capsychiatry.org/results/               302!  Host=kkuh-cap-hub.netlify.app
+/soe-self-training/     https://capsychiatry.org/soe-self-training/     302!  Host=kkuh-cap-hub.netlify.app
+/qbank/                 https://capsychiatry.org/qbank/                 302!  Host=kkuh-cap-hub.netlify.app
