@@ -246,7 +246,7 @@
     const w = warnings(v, ctx);
     return `<div class="clinic svc-visit${live(v) ? '' : ' svc-off'}" data-svc-visit="${h.esc(v.id)}"><h3>${h.esc(residentLabel(h, v))}${warnMark(h, w)}</h3>`
       + `<div class="small"><b>${h.esc(serviceName(sv, v.serviceId))}</b></div>`
-      + `<div class="small">with ${h.esc(v.providerId ? nameOf(h, v.providerId) : '—')}</div>`
+      + `<div class="small">with ${h.esc(v.providerId && personMap(h)[v.providerId] ? nameOf(h, v.providerId) : (v.providerName || (v.providerId ? nameOf(h, v.providerId) : '—')))}</div>`
       + `<div class="small muted">excused from ${h.esc(clinicShort(h, v.clinic))}</div>`
       + `<div class="row" style="margin-top:4px;gap:6px">${statusPill(h, v.status)}${h.isAdmin() ? h.btn('svc', 'Edit', `data-do="edit" data-id="${h.esc(v.id)}"`, 'sm ghost') : ''}</div></div>`;
   }
