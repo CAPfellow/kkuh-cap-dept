@@ -82,7 +82,7 @@
     location.replace(FULL_ORIGIN + '/' + search + hash);
     return true;
   }
-  const UI = { page: 'home', month: null, clinic: null, week: null, q: '', schedEdit: false, auth: 'signin', profiles: {}, profLoading: {}, menu: false, navGroup: null, rosterOpen: {}, inboxOpen: false, denied: '', access: false, accessOpen: false, accessEdit: false, accessTab: 'all', accessDraft: null, accessError: '', accessSaving: false, accessDrawn: false, activeScope: 'else', osce: { view: 'hub', examineeId: '', topicId: '', stationId: '', answers: false, sim: null }, mcq: { form: 'ai_version', bucket: 'unanswered', topic: '', batch: '', index: 0, view: 'practice', revealed: false, examineeId: '' } };
+  const UI = { page: 'home', month: null, clinic: null, week: null, q: '', schedEdit: false, schedMember: '', auth: 'signin', profiles: {}, profLoading: {}, menu: false, navGroup: null, rosterOpen: {}, inboxOpen: false, denied: '', access: false, accessOpen: false, accessEdit: false, accessTab: 'all', accessDraft: null, accessError: '', accessSaving: false, accessDrawn: false, activeScope: 'else', osce: { view: 'hub', examineeId: '', topicId: '', stationId: '', answers: false, sim: null }, mcq: { form: 'ai_version', bucket: 'unanswered', topic: '', batch: '', index: 0, view: 'practice', revealed: false, examineeId: '' } };
 
   const cfg = () => D.cfg || {};
   const ST = () => cfg().settings || {};
@@ -343,6 +343,37 @@
     if (m.from && date < m.from) return false;
     if (m.to && date > m.to) return false;
     return true;
+  }
+  function scheduleFocusId() {
+    if (UI.page !== 'schedule' || !isAdmin() || !UI.schedMember || !MI[UI.schedMember]) return '';
+    return UI.schedMember;
+  }
+  // Residents follow the monthly roster. Everyone else follows With us from / until.
+  function rotationEnded(m, today) {
+    if (!m) return false;
+    const day = today || todayISO();
+    if (m.grp === 'resident' && monthsList().length) {
+      const months = monthsList().filter((x) => rosterOf(x).includes(m.id));
+      if (months.length) return months[months.length - 1] < monthOf(day);
+    }
+    return !!(m.to && m.to < day);
+  }
+  // Empty `to` means the span keeps going. A resident is included only in roster months.
+  function memberSpanOverlaps(id, from, to) {
+    const m = MI[id];
+    if (!m || !from) return false;
+    const end = to || '9999-12-31';
+    if (from > end) return false;
+    if (m.grp === 'resident' && monthsList().length) {
+      const months = monthsList().filter((x) => rosterOf(x).includes(id));
+      if (!months.length) return false;
+      const startM = monthOf(from);
+      const endM = monthOf(end);
+      return months.some((x) => x >= startM && x <= endM);
+    }
+    const start = m.from || '0001-01-01';
+    const stop = m.to || '9999-12-31';
+    return start <= end && from <= stop;
   }
   const residentsAll = () => sortMembers((D.members || []).filter((m) => m.grp === 'resident').map((m) => m.id));
 
@@ -1365,7 +1396,10 @@
   function clinicBox(c, d, p, compact) {
     const face = clinicFace(c.key, d, p);
     const closed = face.closed;
-    const ids = sortMembers(((p && p.assign && p.assign[c.key]) || []).filter((id) => activeOn(id, d)));
+    let ids = sortMembers(((p && p.assign && p.assign[c.key]) || []).filter((id) => activeOn(id, d)));
+    const focus = scheduleFocusId();
+    if (focus && ids.indexOf(focus) < 0) return '';
+    if (focus) ids = ids.filter((id) => id === focus);
     const edit = isAdmin() && UI.schedEdit && p ? `<button type="button" class="icon-btn" data-act="edit-assign" data-period="${esc(p.id)}" data-clinic="${esc(c.key)}">Edit</button>` : '';
     const datesBtn = isAdmin() && UI.schedEdit ? `<button type="button" class="icon-btn" data-act="clinic-span" data-clinic="${esc(c.key)}" data-date="${esc(d)}">Dates</button>` : '';
     const why = closed && face.reason ? `<div class="closed-why" dir="auto">${esc(face.reason)}</div>` : '';
@@ -1395,6 +1429,13 @@
     const body = closed ? `<div class="closed">${esc(face.title)}</div>${why}` : (ids.length ? `<ul>${items}</ul><div class="count">${nRes} resident${nRes === 1 ? '' : 's'} · ${ids.length} total</div>` : '<div class="muted small">No one assigned</div>') + openNote;
     return `<div class="clinic ${closed ? 'is-closed' : ''}"><h3><span class="ccode">${esc(consultantShort(c.consultant))}</span>${type}${datesBtn}${edit}</h3>${body}</div>`;
   }
+  function scheduleMemberSelect() {
+    if (!isAdmin()) return '';
+    const ids = sortMembers((D.members || []).filter((m) => ['fellow', 'resident', 'rotfellow', 'rotresident'].indexOf(m.grp) >= 0).map((m) => m.id));
+    const cur = scheduleFocusId();
+    const opts = ['<option value="">All members</option>'].concat(ids.map((id) => `<option value="${esc(id)}"${id === cur ? ' selected' : ''}>${esc(MI[id].name)}${MI[id].level ? ' (' + esc(MI[id].level) + ')' : ''}</option>`));
+    return `<label class="sched-who">Show <select data-change="sched-member" aria-label="Show the schedule for one member">${opts.join('')}</select></label>`;
+  }
   function pageSchedule() {
     const wk = UI.week || defaultWeek();
     const days = [0, 1, 2, 3, 4].map((i) => addDays(wk, i));
@@ -1406,10 +1447,12 @@
     const send = window.ScheduleSend ? ScheduleSend.button(ssHost()) : '';
     const check = window.ScheduleCheck ? ScheduleCheck.button(scHost()) : '';
     const therapy = isAdmin() && window.GroupTherapy ? btn('group-therapy', 'Group therapy', '') : '';
-    const tools = [access, printBtn, send, check, therapy, edit].filter(Boolean).join('');
+    const who = scheduleMemberSelect();
+    const tools = [who, access, printBtn, send, check, therapy, edit].filter(Boolean).join('');
     const nav = `<div class="week-nav" role="group" aria-label="Week"><button type="button" class="btn" data-act="week" data-dir="-7">‹ Previous</button><button type="button" class="btn" data-act="week" data-dir="0">This week</button><button type="button" class="btn" data-act="week" data-dir="7">Next ›</button></div>`;
     const panel = accessStripHtml();
-    let html = `<div class="sched-page"><div class="head sched-head"><div class="sched-title"><div class="crumb">${esc(groupOf('schedule'))}</div><h1>Clinic Schedule</h1><p>Week of ${esc(weekLabel)}</p></div><div class="tools">${tools}</div>${nav}</div>${panel}${relatedBar('schedule')}`;
+    const focusName = scheduleFocusId() ? MI[scheduleFocusId()].name : '';
+    let html = `<div class="sched-page"><div class="head sched-head"><div class="sched-title"><div class="crumb">${esc(groupOf('schedule'))}</div><h1>Clinic Schedule</h1><p>Week of ${esc(weekLabel)}${focusName ? `. Showing ${esc(focusName)} only` : ''}</p></div><div class="tools">${tools}</div>${nav}</div>${panel}${relatedBar('schedule')}`;
     const leaveNote = window.ScheduleLeave ? ScheduleLeave.noteHtml(D.approvedLeave, days[0], days[4], esc) : '';
     if (leaveNote) html += leaveNote;
     const spanNote = spanWeekNote(days);
@@ -1430,7 +1473,9 @@
           const lab = half === 'AM' ? 'Morning' : 'Afternoon';
           if (!cl.length) return `<div class="fixed" data-half="${lab}">${esc((cfg().fixed || {})[`${day} ${half}`] || '—')}</div>`;
           const p = periodFor(d);
-          return `<div class="slot" data-half="${lab}">${cl.map((c) => clinicBox(c, d, p)).join('')}</div>`;
+          const boxes = cl.map((c) => clinicBox(c, d, p)).join('');
+          if (scheduleFocusId() && !boxes) return `<div class="slot" data-half="${lab}"><div class="muted small">Not in clinic</div></div>`;
+          return `<div class="slot" data-half="${lab}">${boxes}</div>`;
         }).join('');
         return `<div class="sched-day"><div class="dayh">${DOWL[dowOf(d)]}<small>${esc(dateLabel)}</small>${h ? `<span class="holi">${esc(h.label)}</span>` : ''}</div>${halves}</div>`;
       }).join('')}</div>`;
@@ -2397,11 +2442,15 @@
       else if (g === 'allied') { cols = ['Name', 'Role', 'When and where']; row = (m) => [memberNameCell(m), esc(m.specialty || m.level || ''), m.notes ? esc(m.notes) : '<span class="muted">—</span>']; }
       else if (g === 'staff') { cols = ['Name', 'Role']; row = (m) => [memberNameCell(m), esc(m.level || m.specialty || '')]; }
       else { cols = ['Name', 'Level', 'Specialty', 'Dates', 'Phone']; row = (m) => [memberNameCell(m) + (m.notes ? `<div class="small muted">${esc(m.notes)}</div>` : ''), esc(m.level || ''), m.specialty ? esc(m.specialty) : '<span class="muted">—</span>', esc(dateRange(m.from, m.to)), phoneHTML(m.phone)]; }
-      if (!list.length) {
+      const memberTable = (rows) => `<div class="tw"><table class="t"><thead><tr>${cols.map((c) => `<th>${c}</th>`).join('')}${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>${rows.map((m) => `<tr>${row(m).map((c) => `<td>${c}</td>`).join('')}${memberActs(m)}</tr>`).join('')}</tbody></table></div>`;
+      const current = list.filter((m) => !rotationEnded(m));
+      const ended = list.filter((m) => rotationEnded(m));
+      if (!current.length && !ended.length) {
         html += `<section class="panel"><h2>${groupTitle(g, label)} <span class="muted">0</span></h2>${emptyBox('No one in this group', '')}</section>`;
         return;
       }
-      html += `<section class="panel"><h2>${groupTitle(g, label)} <span class="muted">${list.length}</span></h2><div class="tw"><table class="t"><thead><tr>${cols.map((c) => `<th>${c}</th>`).join('')}${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>${list.map((m) => `<tr>${row(m).map((c) => `<td>${c}</td>`).join('')}${memberActs(m)}</tr>`).join('')}</tbody></table></div></section>`;
+      const endedBlock = ended.length ? `<details class="ended-rot"${q ? ' open' : ''}><summary>Rotation ended <span class="muted">${ended.length}</span></summary>${memberTable(ended)}</details>` : '';
+      html += `<section class="panel"><h2>${groupTitle(g, label)} <span class="muted">${current.length}</span></h2>${current.length ? memberTable(current) : '<p class="muted">No one currently in this group.</p>'}${endedBlock}</section>`;
     });
     if (!(D.members || []).length && !isAdmin()) html += emptyBox('No members yet', '');
     return html;
@@ -6344,25 +6393,97 @@
     }
   }
 
+  function assignWeek() { return UI.week || sundayOf(todayISO()); }
+  function readAssignSpan(form) {
+    const week = assignWeek();
+    const mode = form && form.querySelector('input[name="span"]:checked') ? form.querySelector('input[name="span"]:checked').value : 'onward';
+    if (mode === 'period') {
+      const fromEl = form.querySelector('#f-from');
+      const toEl = form.querySelector('#f-to');
+      return { mode, from: fromEl ? fromEl.value : '', to: toEl ? toEl.value : '' };
+    }
+    return { mode: 'onward', from: week, to: '' };
+  }
+  function assignChecksHtml(span, checked) {
+    const groups = [['fellow', 'CAP fellows'], ['resident', 'Psychiatry residents'], ['rotfellow', 'Rotator fellows'], ['rotresident', 'Rotator residents']];
+    const html = groups.map(([g, lab]) => {
+      const ids = sortMembers((D.members || []).filter((m) => m.grp === g && memberSpanOverlaps(m.id, span.from, span.to)).map((m) => m.id));
+      if (!ids.length) return '';
+      return `<div class="grp">${esc(lab)}</div>${ids.map((id) => `<label><input type="checkbox" name="ids" value="${esc(id)}" ${checked.has(id) ? 'checked' : ''}><span class="dot ${gcls(MI[id])}"></span>${esc(MI[id].name)} <small class="muted">${esc(MI[id].level || '')}</small></label>`).join('')}`;
+    }).join('');
+    return html || '<p class="muted" style="margin:0">No one is with the department in these dates.</p>';
+  }
+  function paintAssignPeople() {
+    const form = document.getElementById('mform');
+    const box = document.getElementById('assign-people');
+    if (!form || !box) return;
+    const span = readAssignSpan(form);
+    const dates = document.getElementById('assign-dates');
+    if (dates) dates.hidden = span.mode !== 'period';
+    const checked = new Set([].concat(formValues(form).ids || []));
+    if (!span.from || (span.mode === 'period' && (!span.from || !span.to))) {
+      box.innerHTML = '<p class="muted" style="margin:0">Choose the start and end dates.</p>';
+      return;
+    }
+    if (span.to && span.to < span.from) {
+      box.innerHTML = '<p class="muted" style="margin:0">The end date is before the start date.</p>';
+      return;
+    }
+    box.innerHTML = assignChecksHtml(span, checked);
+  }
+  async function saveAssignSpan(clinicKey, ids, closedOn, from, to) {
+    const end = to || '';
+    const base = periodFor(from);
+    const same = periods().filter((p) => p.from === from && (p.to || '') === end);
+    const target = same.length ? same[same.length - 1] : null;
+    const src = target || base || { assign: {}, closed: [], note: '' };
+    const assign = JSON.parse(JSON.stringify(src.assign || {}));
+    assign[clinicKey] = ids;
+    let closed = (src.closed || []).filter((k) => k !== clinicKey);
+    if (closedOn) closed = closed.concat([clinicKey]);
+    if (target) {
+      await S.savePeriod(Object.assign({}, target, { assign, closed }));
+      return;
+    }
+    await S.savePeriod({
+      id: 'p-' + uuid().slice(0, 8),
+      label: end ? `${fmtDY(from)} – ${fmtDY(end)}` : `From ${fmtDY(from)}`,
+      from,
+      to: end,
+      note: (base && base.note) || '',
+      assign,
+      closed,
+    });
+  }
   function openAssign(periodId, key) {
     const p = (D.periods || []).find((x) => x.id === periodId);
     const c = clinicOf(key);
     if (!p || !c) return;
-    const cur = new Set((p.assign || {})[key] || []);
-    const groups = [['fellow', 'CAP fellows'], ['resident', 'Psychiatry residents'], ['rotfellow', 'Rotator fellows'], ['rotresident', 'Rotator residents']];
-    const boxes = groups.map(([g, lab]) => {
-      const ids = sortMembers((D.members || []).filter((m) => m.grp === g).map((m) => m.id));
-      if (!ids.length) return '';
-      return `<div class="grp">${esc(lab)}</div>${ids.map((id) => `<label><input type="checkbox" name="ids" value="${esc(id)}" ${cur.has(id) ? 'checked' : ''}><span class="dot ${gcls(MI[id])}"></span>${esc(MI[id].name)} <small class="muted">${esc(MI[id].level || '')}</small></label>`).join('')}`;
-    }).join('');
-    openModal(`${consultantShort(c.consultant)}${c.label ? ' (' + c.label + ')' : ''} · ${c.day} ${c.half}`, `<p class="small muted" style="margin:0">Pattern: <b>${esc(p.label || '')}</b>. Who is listed here applies to every week of this pattern. To close or open the clinic for certain dates, use Dates.</p><div class="checks">${boxes}</div>${F.check('closed', 'Closed in the regular weekly pattern', (p.closed || []).includes(key))}`, {
-      wide: true, submitLabel: 'Save clinic',
+    const week = assignWeek();
+    const weekEnd = addDays(week, 4);
+    const span = { mode: 'onward', from: week, to: '' };
+    const cur = new Set(((p.assign || {})[key] || []).filter((id) => memberSpanOverlaps(id, span.from, span.to)));
+    openModal(`${consultantShort(c.consultant)}${c.label ? ' (' + c.label + ')' : ''} · ${c.day} ${c.half}`, [
+      '<fieldset class="field" style="border:0;padding:0;margin:0"><legend class="lab" style="font-size:13px;font-weight:700;margin-bottom:4px">Apply this edit</legend><div class="choices">',
+      '<label><input type="radio" name="span" value="onward" data-change="assign-span" checked> From this week onward</label>',
+      '<label><input type="radio" name="span" value="period" data-change="assign-span"> A specific period</label>',
+      '</div></fieldset>',
+      `<div id="assign-dates" hidden><div class="fgrid">${F.date('from', 'From', week, { change: 'assign-span' })}${F.date('to', 'To', weekEnd, { change: 'assign-span' })}</div></div>`,
+      `<div class="checks" id="assign-people">${assignChecksHtml(span, cur)}</div>`,
+      F.check('closed', 'Closed in the regular weekly pattern', (p.closed || []).includes(key)),
+    ].join(''), {
+      wide: true,
+      submitLabel: 'Save clinic',
+      intro: 'From this week onward starts on Sunday of the week on screen and has no end date. A specific period applies only between the two dates. Weeks before that keep the pattern already there. A later pattern still takes over after its own start date. Names are limited to people whose time with us overlaps those dates.',
       onSubmit: async (v) => {
-        const ids = [].concat(v.ids || []);
-        const assign = Object.assign({}, p.assign || {}, { [key]: ids });
-        const closed = (p.closed || []).filter((k) => k !== key).concat(v.closed ? [key] : []);
-        await S.savePeriod(Object.assign({}, p, { assign, closed }));
-        return 'Clinic saved';
+        const chosen = readAssignSpan(document.getElementById('mform'));
+        if (chosen.mode === 'period') {
+          if (!chosen.from || !chosen.to) throw new Error('Choose the start and end dates.');
+          if (chosen.to < chosen.from) throw new Error('The end date is before the start date.');
+        }
+        const ids = [].concat(v.ids || []).filter((id) => memberSpanOverlaps(id, chosen.from, chosen.to));
+        await saveAssignSpan(key, ids, !!v.closed, chosen.from, chosen.to);
+        return chosen.to ? 'Saved for those dates' : 'Saved from this week onward';
       },
     });
   }
@@ -8481,6 +8602,8 @@
     const k = el.dataset && el.dataset.change;
     if (!k) return;
     if (k === 'month') { UI.month = el.value; render(); }
+    else if (k === 'sched-member') { UI.schedMember = el.value; render(); }
+    else if (k === 'assign-span') paintAssignPeople();
     else if (k === 'clinic') { UI.clinic = el.value; render(); }
     else if (k === 'slot-clinic') { UI.slotClinic = el.value; render(); }
     else if (k === 'svc') svcModule().change(svcHost(), el);
