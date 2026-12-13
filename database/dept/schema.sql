@@ -5814,6 +5814,73 @@ revoke all on function public.service_visits_send(text, text, text, date, text) 
 grant execute on function public.service_visits_send_preview(date, text) to authenticated;
 grant execute on function public.service_visits_send(text, text, text, date, text) to authenticated;
 
--- commit;
+
+-- Postgres grants EXECUTE to PUBLIC on every new function. That is how anon
+-- could call the email and vault helpers. Take that grant off every function
+-- in public, including ones created earlier in this file, and do not give it
+-- to functions created later by this role. Extension support functions
+-- (pgcrypto, btree_gist) are handed back to PUBLIC so indexes and defaults
+-- keep working. Then grant only what a signed-in account needs.
+revoke execute on all functions in schema public from public, anon;
+revoke execute on all functions in schema public from authenticated;
+
+alter default privileges in schema public revoke execute on functions from public, anon;
+
+do $ext_exec$
+declare
+  r record;
+begin
+  for r in
+    select p.oid::regprocedure as sig
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      join pg_depend d on d.objid = p.oid and d.deptype = 'e'
+     where n.nspname = 'public'
+       and p.prokind = 'f'
+  loop
+    execute format('grant execute on function %s to public', r.sig);
+  end loop;
+end
+$ext_exec$;
+
+-- Anon is signed out. The department sign-in page uses Supabase Auth, not
+-- member_is_consultant or public_form_throttle, so anon is granted nothing.
+-- Authenticated gets each rpc the site calls, plus each function a row
+-- policy evaluates in that account's name. Helpers used only inside
+-- security-definer functions (email_*, resend_key, digest_html,
+-- handle_new_user, and the rest) stay ungranted. Trigger functions are
+-- invoked by the table owner path and are not granted here.
+grant execute on function public.app_role() to authenticated;
+grant execute on function public.app_member() to authenticated;
+grant execute on function public.app_any_role() to authenticated;
+grant execute on function public.app_full_access() to authenticated;
+grant execute on function public.app_page(text) to authenticated;
+grant execute on function public.app_page_any(text[]) to authenticated;
+grant execute on function public.config_key_open(text) to authenticated;
+grant execute on function public.presentation_visible(text) to authenticated;
+grant execute on function public.pres_file_can_read(text) to authenticated;
+grant execute on function public.owns_presentation(text) to authenticated;
+grant execute on function public.record_page(text) to authenticated;
+grant execute on function public.riyadh_today() to authenticated;
+grant execute on function public.leave_for_my_clinic(text, date, date) to authenticated;
+grant execute on function public.fellow_is_fellow(text) to authenticated;
+grant execute on function public.page_is_active(text) to authenticated;
+grant execute on function public.list_member_names() to authenticated;
+grant execute on function public.request_member(text) to authenticated;
+grant execute on function public.admin_set_profile(uuid, text, text) to authenticated;
+grant execute on function public.admin_set_lock(uuid, boolean) to authenticated;
+grant execute on function public.admin_set_access(uuid, text, boolean) to authenticated;
+grant execute on function public.pres_set_file(text, text, text) to authenticated;
+grant execute on function public.cl_new_counts() to authenticated;
+grant execute on function public.cl_round_counts() to authenticated;
+grant execute on function public.approved_leave_between(date, date) to authenticated;
+grant execute on function public.fellow_names() to authenticated;
+grant execute on function public.svc_view() to authenticated;
+grant execute on function public.swap_monday_activities(text, text, text) to authenticated;
+grant execute on function public.schedule_send_preview(text, text, date, date) to authenticated;
+grant execute on function public.schedule_send(text, text, text, text, date, date) to authenticated;
+grant execute on function public.inbox_mark_read(uuid) to authenticated;
+grant execute on function public.service_visits_send_preview(date, text) to authenticated;
+grant execute on function public.service_visits_send(text, text, text, date, text) to authenticated;
 
 commit;
