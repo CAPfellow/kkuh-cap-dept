@@ -29,7 +29,7 @@ Rotators and the chief resident still see Clinic schedule and Monday activities.
 
 Pages: cl, reports, excuse, files, cosign, panel, nurse, refill, slots, inref, intake, waits, queries, places, slack, study, osce, results, soe-self-training, mcq, book-red, book-dsm, book-dulcan, qbank, mail, mylog, mytask, resources, trainees, rconfirm.
 
-Public files: resources.html, family-directory, places.html, new-referral.html, refill.html, /qbank/, site/data/family-resources. The AI scripts, question-bank scripts, OSCE/SOE scripts, QR script, and group-therapy script are not published.
+Public files: resources.html, family-directory, places.html, new-referral.html, refill.html, /qbank/, site/data/family-resources. The AI scripts, question-bank scripts, OSCE/SOE scripts, and QR script are not published. Group therapy stays: `site/group-therapy.js` loads from `site/index.html` after `schedule-leave.js` and before `clinic-edits.js`, and the Clinic Schedule page keeps the admin Group therapy button, clinic holds, and the clinic picker.
 
 Roles dropped from the pickers and the role descriptions: personal assistant, trainee, allied health, clinic nursing.
 
@@ -64,10 +64,12 @@ Copy these. Do **not** copy `auth.users` or `profiles` (people register again).
 
 **Also copy `records` of type `cl`, and copy `config.clCountAdjust`.** Monthly CL Counts has its own **Add a CL case** button. That button writes a `records` row with `type` `cl`, and the page also reads hand adjustments from `config.clCountAdjust`. Both belong in the Day 5 copy. Without the `cl` rows the page can only show those adjustments and zeros for everything else.
 
+**Also copy the config key `groupTherapy`.** Clinic Schedule stores every group therapy hold in that one value. There is no group therapy table to copy.
+
 | What | Notes |
 |---|---|
 | `members` | Department list |
-| `config` keys `settings`, `clinics`, `fixed`, `rosters`, `orders`, `access`, `clcover`, `fellowTrack`, `reminders`, `email`, `clCountAdjust`, `pagesSplit` | `clCountAdjust` is required (Monthly CL Counts). Clear `activePages` and `activePagesMine` (`off: []`). Do not copy `slack`. |
+| `config` keys `settings`, `clinics`, `fixed`, `rosters`, `orders`, `access`, `clcover`, `fellowTrack`, `reminders`, `email`, `clCountAdjust`, `groupTherapy`, `pagesSplit` | `clCountAdjust` is required (Monthly CL Counts). `groupTherapy` is required (Clinic Schedule holds). Group therapy has no table of its own; the rows are this config value. Clear `activePages` and `activePagesMine` (`off: []`). Do not copy `slack`. |
 | `records` where `type` is `case`, `consult`, `clinicnew`, `leave`, `topic`, or `cl` | Include `cl` (Add a CL case). Do not copy `report`, `excuse`, or `cosign`. |
 | `oncall`, `periods`, `presentations`, `pres_swap_log`, `clinic_edits` | Schedule and Monday activities |
 | `fellow_leave`, `fellow_consult`, `fellow_report` | Fellow tracking |
@@ -92,5 +94,5 @@ The only console 404 was the browser asking for `/favicon.ico`, which this site 
 3. Until Day 5, `site/config.js` still points at the current Supabase project. The department screen no longer selects the removed tables, so that load works on the full database and on the smaller one.
 4. Reminder emails stay in Settings. The cron jobs are not created by this schema. Schedule them only after the new project’s Resend key is in the vault, and leave test mode on until then.
 5. The Active pages switch is ignored on this screen. If `config.activePages` is copied with pages turned off, the database can still hide those rows. Clear that list in the Day 5 copy.
-6. Group therapy was removed from the clinic schedule. The schedule page itself was opened and rendered.
+6. Group therapy stays on Clinic Schedule. `database/dept/schema.sql` already lets a schedule account read the `groupTherapy` config key (`config_key_open`), with the existing grants and the `config_read` policy. The live migration adds no table and no column.
 7. Dead functions for removed screens remain inside `site/app.js`. They are not wired to the menu or the router.
