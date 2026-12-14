@@ -3354,7 +3354,7 @@
   }
   function openDeleteAccount(uid, who) {
     if (!uid) return;
-    openModal('Delete this account', `<p style="margin:0">This deletes the sign-in for ${esc(who)} and removes that person from the department list. It cannot be undone. Past entries stay, with the name they had.</p>${F.text('confirm', 'Type DELETE to confirm', '', { req: true })}`, {
+    openModal('Delete this account', `<p style="margin:0">This deletes the sign-in for ${esc(who)}. It cannot be undone. The person stays on the department list. Past entries stay, with the name they had.</p>${F.text('confirm', 'Type DELETE to confirm', '', { req: true })}`, {
       submitLabel: 'Delete account',
       danger: true,
       onSubmit: async (v) => {

@@ -2,10 +2,15 @@
 -- Apply only with the owner's approval, on top of database/dept/schema.sql.
 -- Safe to run twice. Does not send email or notifications.
 --
--- public.delete_account(target uuid) removes that sign-in, its profile, and
--- its department member row. Past entries stay. A cascade that would delete
--- those entries is changed to ON DELETE SET NULL, and the person's name is
--- stored on the row (and in public.kept_names) before the link is cleared.
+-- public.delete_account(target uuid) removes that sign-in and its profile.
+-- The department member row stays on the list and the rosters. Past entries
+-- stay. A cascade that would delete those entries is changed to ON DELETE SET
+-- NULL, and the person's name is stored on the row (and in public.kept_names)
+-- before the link is cleared.
+--
+-- Review fixes (14 Dec 2026): the one-time task backfill pauses assigned_task_guard (the
+-- old guard rejected it whenever a task row existed); delete_account uses app_role() so a
+-- locked admin cannot delete anyone; the last-admin check counts unlocked admins only.
 --
 -- Grants: authenticated may execute delete_account. anon and public may not.
 -- resend_key, email_send, digest_html and handle_new_user are not touched.
@@ -104,6 +109,7 @@ update public.clinic_edits e
  where e.created_by = p.user_id
    and e.created_by_name is distinct from coalesce(m.name, p.email);
 alter table public.clinic_edits enable trigger clinic_edits_stamp;
+alter table public.assigned_task disable trigger assigned_task_guard;
 update public.assigned_task t
    set assignee_name = coalesce(m.name, p.email),
        assignee_key = p.user_id
@@ -111,6 +117,7 @@ update public.assigned_task t
   left join public.members m on m.id = p.member_id
  where t.assignee_id = p.user_id
    and (t.assignee_name is distinct from coalesce(m.name, p.email) or t.assignee_key is distinct from p.user_id);
+alter table public.assigned_task enable trigger assigned_task_guard;
 
 insert into public.kept_names (member_id, name)
 select m.id, m.name from public.members m
@@ -324,7 +331,8 @@ begin
     raise exception 'Sign in before deleting an account.' using errcode = '42501';
   end if;
 
-  select p.role into v_caller_role from public.profiles p where p.user_id = v_caller;
+  -- app_role() reads 'pending' for a locked account, so a locked admin has no admin power here.
+  v_caller_role := public.app_role();
   if v_caller is distinct from target and coalesce(v_caller_role, '') <> 'admin' then
     raise exception 'You can only delete your own account.' using errcode = '42501';
   end if;
@@ -351,7 +359,7 @@ begin
   if v_role = 'admin' then
     select count(*) into v_admins
       from public.profiles p
-     where p.role = 'admin' and p.user_id is distinct from target;
+     where p.role = 'admin' and not coalesce(p.locked, false) and p.user_id is distinct from target;
     if v_admins < 1 then
       raise exception 'The last admin account cannot be deleted.' using errcode = '42501';
     end if;
@@ -381,8 +389,6 @@ begin
     update public.resident_service_visits set member_name = coalesce(v_name, member_name), member_key = coalesce(member_key, member_id) where member_id = v_member;
     update public.resident_service_visits set provider_name = coalesce(v_name, provider_name), provider_key = coalesce(provider_key, provider_id) where provider_id = v_member;
     update public.schedule_send_log set member_name = coalesce(v_name, member_name), member_key = coalesce(member_key, member_id) where member_id = v_member;
-
-    delete from public.members where id = v_member;
   end if;
 
   update public.assigned_task
@@ -403,6 +409,6 @@ revoke all on function public.delete_account(uuid) from public, anon;
 grant execute on function public.delete_account(uuid) to authenticated;
 
 comment on function public.delete_account(uuid) is
-  'Deletes one sign-in, its profile, and its department member. Past entries stay, with the name they had. No email is sent.';
+  'Deletes one sign-in and its profile. The department member stays. Past entries stay, with the name they had. No email is sent.';
 
 commit;
