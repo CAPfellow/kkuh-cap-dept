@@ -293,7 +293,7 @@
 
   // ================================================================ members
   function rebuildIndex() { MI = {}; (D.members || []).forEach((m) => { MI[m.id] = m; }); }
-  const mname = (id) => (MI[id] && MI[id].name) || (id ? 'Unknown' : '—');
+  const mname = (id) => (MI[id] && MI[id].name) || (D.keptNames && D.keptNames[id]) || (id ? 'Unknown' : '—');
   const firstName = (n) => String(n || '').split(' ')[0];
   const consultantShort = (id) => (MI[id] && (MI[id].short || MI[id].name)) || '—';
   function gcls(m) {
@@ -875,7 +875,7 @@
     }).join('');
     const who = ME.memberId ? mname(ME.memberId) : (ME.name || ME.email || '');
     const role = ROLE_LABEL[ME.pa ? 'pa' : ME.role] || '';
-    const out = S.kind === 'supabase' && ME.role !== 'signedout' ? '<button type="button" data-act="signout">Sign out</button>' : '';
+    const out = S.kind === 'supabase' && ME.role !== 'signedout' ? '<button type="button" data-act="delete-own">Delete account</button><button type="button" data-act="signout">Sign out</button>' : '';
     const scrim = UI.menu ? '<button type="button" class="nav-scrim" data-act="menu-close" aria-label="Close the menu"></button>' : '';
     const homeBtn = ME.role === 'trainee' || switchedOff('home') ? '' : pageBtn('home', 'Home');
     return `<div class="app-frame"><button type="button" class="skip-link" data-act="skip-main">Skip to the page content</button>${scrim}<nav class="rail ${UI.menu ? 'open' : ''}" aria-label="Sections"><div class="rail-in">${homeBtn}${groups}</div></nav><div class="main-col"><header class="top"><div class="top-in"><button type="button" class="menu-btn" data-act="menu" aria-expanded="${UI.menu ? 'true' : 'false'}">Menu</button><div class="brand"><b>${esc(ST().dept || 'Department')}</b><span>${esc(ST().hospital || '')}</span></div><div class="me">${who ? `<span class="small">${esc(who)}</span>` : ''}${role ? `<span class="role">${role}</span>` : ''}${out}</div></div></header><main id="main" tabindex="-1">${body}</main></div></div>`;
@@ -1533,7 +1533,8 @@
     const live = typeof ClinicEdits !== 'undefined' && ClinicEdits.active(row, today);
     const end = live ? btn('clinic-span-end', 'End now', `data-id="${esc(row.id)}"`, 'sm') : '';
     const why = row.reason ? `<div class="small" dir="auto">${esc(row.reason)}</div>` : '';
-    return `<div class="item"><div class="main"><div><b>${esc(clinicLabelKey(row.clinicKey))}</b> <span class="pill ${pillCls}">${word}</span></div><div class="small" dir="ltr">${esc(spanWhen(row))}</div>${why}</div><div class="side">${end}${btn('clinic-span-edit', 'Edit', `data-id="${esc(row.id)}"`, 'sm ghost')}${btn('clinic-span-del', 'Delete', `data-id="${esc(row.id)}"`, 'sm danger')}</div></div>`;
+    const by = row.createdByName ? `<div class="small">Saved by ${esc(row.createdByName)}</div>` : '';
+    return `<div class="item"><div class="main"><div><b>${esc(clinicLabelKey(row.clinicKey))}</b> <span class="pill ${pillCls}">${word}</span></div><div class="small" dir="ltr">${esc(spanWhen(row))}</div>${why}${by}</div><div class="side">${end}${btn('clinic-span-edit', 'Edit', `data-id="${esc(row.id)}"`, 'sm ghost')}${btn('clinic-span-del', 'Delete', `data-id="${esc(row.id)}"`, 'sm danger')}</div></div>`;
   }
   function editsPanel() {
     const today = presToday();
@@ -3342,6 +3343,27 @@
     if (bare.length) html += `<section class="panel"><h2>Names with no account <span class="muted">${bare.length}</span></h2><p class="small muted" style="margin:0 0 8px">They cannot sign in, so they have no access.</p><div class="chipline">${bare.map((id) => `<span class="entry">${esc(mname(id))}</span>`).join('')}</div></section>`;
     return html;
   }
+  function accountDeleteBtn(a) {
+    if (!a || !a.user_id || S.kind !== 'supabase') return '';
+    const ownerMail = 'mnas55589@gmail.com';
+    const theirs = String(a.email || '').toLowerCase() === ownerMail;
+    const mine = a.user_id === ME.uid && String(ME.email || '').toLowerCase() === ownerMail;
+    if (theirs && !mine) return '';
+    if (ownerOnlyAccount(a) && a.user_id !== ME.uid) return '';
+    return btn('delete-account', 'Delete account', `data-uid="${esc(a.user_id)}" data-who="${esc(a.email || 'this account')}"`, 'sm danger');
+  }
+  function openDeleteAccount(uid, who) {
+    if (!uid) return;
+    openModal('Delete this account', `<p style="margin:0">This deletes the sign-in for ${esc(who)}. It cannot be undone. The person stays on the department list. Past entries stay, with the name they had.</p>${F.text('confirm', 'Type DELETE to confirm', '', { req: true })}`, {
+      submitLabel: 'Delete account',
+      danger: true,
+      onSubmit: async (v) => {
+        if (String(v.confirm || '') !== 'DELETE') throw new Error('Type DELETE to confirm. Nothing was deleted.');
+        await S.deleteAccount(uid);
+        return uid === ME.uid ? 'Account deleted' : 'Account deleted';
+      },
+    });
+  }
   function pageAccounts() {
     if (S.kind === 'claude') {
       const linked = sortMembers((D.members || []).filter((m) => m.uid).map((m) => m.id));
@@ -3359,12 +3381,12 @@
     html += accts.length ? `<div class="tw"><table class="t"><thead><tr><th>Email</th><th>Asked to be</th><th>Role</th><th>Department name</th><th></th></tr></thead><tbody>${accts.map((a) => {
       const switches = '';
       if (ownerOnlyAccount(a)) {
-        return `<tr><td class="small">${esc(a.email || '')}${a.user_id === ME.uid ? ' <span class="pill info">you</span>' : ''}</td><td class="small">${a.member_id ? esc(mname(a.member_id)) : '<span class="muted">—</span>'}</td><td><span class="pill info">${esc(ROLE_LABEL[a.role] || a.role)}</span></td><td colspan="2" class="small muted">Only the owner can change this account.</td></tr>`;
+        return `<tr><td class="small">${esc(a.email || '')}${a.user_id === ME.uid ? ' <span class="pill info">you</span>' : ''}</td><td class="small">${a.member_id ? esc(mname(a.member_id)) : '<span class="muted">—</span>'}</td><td><span class="pill info">${esc(ROLE_LABEL[a.role] || a.role)}</span></td><td class="small muted">Only the owner can change this account.</td><td class="acts">${accountDeleteBtn(a)}</td></tr>`;
       }
       const nameCell = a.role === 'trainee'
         ? `<span class="muted">Not used</span><select hidden id="mem-${esc(a.user_id)}"><option value="" selected></option></select>`
         : `<select class="inp" id="mem-${esc(a.user_id)}" aria-label="Department name"><option value="">—</option>${opts.map((id) => `<option value="${esc(id)}" ${(a.member_id || a.requested_member) === id ? 'selected' : ''}>${esc(MI[id].name)}</option>`).join('')}</select>`;
-      return `<tr><td class="small">${esc(a.email || '')}${a.user_id === ME.uid ? ' <span class="pill info">you</span>' : ''}${switches}</td><td class="small">${a.requested_as === 'trainee' ? 'Trainee' : (a.requested_member ? esc(mname(a.requested_member)) : '<span class="muted">—</span>')}</td><td><select class="inp" id="role-${esc(a.user_id)}" aria-label="Role">${ROLE_OPTS.filter(([v]) => !ME.pa || !adminLike(v)).map(([v, l]) => `<option value="${esc(v)}" ${a.role === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></td><td>${nameCell}</td><td class="acts">${btn('acct-save', 'Save', `data-uid="${esc(a.user_id)}"`, 'sm primary')}</td></tr>`;
+      return `<tr><td class="small">${esc(a.email || '')}${a.user_id === ME.uid ? ' <span class="pill info">you</span>' : ''}${switches}</td><td class="small">${a.requested_as === 'trainee' ? 'Trainee' : (a.requested_member ? esc(mname(a.requested_member)) : '<span class="muted">—</span>')}</td><td><select class="inp" id="role-${esc(a.user_id)}" aria-label="Role">${ROLE_OPTS.filter(([v]) => !ME.pa || !adminLike(v)).map(([v, l]) => `<option value="${esc(v)}" ${a.role === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></td><td>${nameCell}</td><td class="acts">${btn('acct-save', 'Save', `data-uid="${esc(a.user_id)}"`, 'sm primary')}${accountDeleteBtn(a)}</td></tr>`;
     }).join('')}</tbody></table></div>` : emptyBox('No accounts yet', 'People appear here after they create an account on the sign-in page.');
     return html;
   }
@@ -3492,13 +3514,13 @@
   }
   const fld = (n, l, type, auto) => `<div class="field"><label for="a-${n}">${esc(l)}</label><input id="a-${n}" name="${n}" type="${type}" autocomplete="${auto}" required ${type === 'password' ? 'minlength="8"' : ''}></div>`;
   function lockedView() {
-    return `<div class="center"><div class="card"><div><div class="eyebrow">Signed in as ${esc(ME.email || '')}</div><h1>This account is locked</h1></div><p style="margin:0">The hub is closed for this account. Ask ${esc(adminName())} if you still need it.</p><div class="row">${btn('signout', 'Sign out', '', 'ghost')}</div></div></div>`;
+    return `<div class="center"><div class="card"><div><div class="eyebrow">Signed in as ${esc(ME.email || '')}</div><h1>This account is locked</h1></div><p style="margin:0">The hub is closed for this account. Ask ${esc(adminName())} if you still need it.</p><div class="row">${btn('delete-own', 'Delete account', '', 'danger')}${btn('signout', 'Sign out', '', 'ghost')}</div></div></div>`;
   }
   function pendingView() {
     const names = (D.names || []).filter((n) => n.grp !== 'consultant');
     const asked = ME.requested ? (D.names || []).find((n) => n.id === ME.requested) : null;
     const askedLine = asked ? `You asked to be connected as <b>${esc(asked.name)}</b>.` : 'Tell them who you are:';
-    return `<div class="center"><div class="card"><div><div class="eyebrow">Signed in as ${esc(ME.email || '')}</div><h1>Waiting for access</h1></div><p style="margin:0">The admin will give your account access. ${askedLine}</p><form class="row" data-form="request"><label class="sr" for="reqpick">Your name</label><select class="inp" id="reqpick" name="memberId" required><option value="">Choose…</option>${names.map((n) => `<option value="${esc(n.id)}" ${ME.requested === n.id ? 'selected' : ''}>${esc(n.name)}${n.level ? ' (' + esc(n.level) + ')' : ''}</option>`).join('')}</select><button class="btn primary" type="submit">${asked ? 'Update' : 'Send'}</button></form><div class="row">${btn('reload', 'Check again', '', 'ghost')}${btn('signout', 'Sign out', '', 'ghost')}</div></div></div>`;
+    return `<div class="center"><div class="card"><div><div class="eyebrow">Signed in as ${esc(ME.email || '')}</div><h1>Waiting for access</h1></div><p style="margin:0">The admin will give your account access. ${askedLine}</p><form class="row" data-form="request"><label class="sr" for="reqpick">Your name</label><select class="inp" id="reqpick" name="memberId" required><option value="">Choose…</option>${names.map((n) => `<option value="${esc(n.id)}" ${ME.requested === n.id ? 'selected' : ''}>${esc(n.name)}${n.level ? ' (' + esc(n.level) + ')' : ''}</option>`).join('')}</select><button class="btn primary" type="submit">${asked ? 'Update' : 'Send'}</button></form><div class="row">${btn('reload', 'Check again', '', 'ghost')}${btn('delete-own', 'Delete account', '', 'danger')}${btn('signout', 'Sign out', '', 'ghost')}</div></div></div>`;
   }
   function noAccessView() {
     const r = ME.reason;
@@ -8569,6 +8591,8 @@
     'export-csv': () => run(async () => { await S.saveFile(`department-records-${todayISO()}.csv`, recordsCSV()); return 'Export ready'; }),
     'export-json': () => run(async () => { await S.saveFile(`department-backup-${todayISO()}.json`, JSON.stringify({ exported: new Date().toISOString(), members: D.members, cfg: D.cfg, periods: D.periods, clinicEdits: D.clinicEdits || [], oncall: D.oncall, pres: D.pres, rec: D.rec }, null, 1)); return 'Backup ready'; }),
     signout: () => run(async () => { await S.signOut(); }),
+    'delete-own': () => openDeleteAccount(ME.uid, 'your account'),
+    'delete-account': (el) => openDeleteAccount(el.dataset.uid, el.dataset.who || 'this account'),
     reload: () => run(async () => { await S.reload(); }),
     'auth-mode': (el) => { UI.auth = el.dataset.mode; render(); },
   };

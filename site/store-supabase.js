@@ -6,7 +6,7 @@
 (function () {
   'use strict';
   const CFG = window.APP_CONFIG || {};
-  const empty = () => ({ members: [], cfg: {}, periods: [], clinicEdits: [], oncall: [], pres: [], rec: [], subs: [], accounts: [], names: [], library: [], inref: [], intake: [], places: [], panel: [], panelGrants: [], reportReq: [], queries: [], waits: [], clinicReq: [], slackRoutes: [], slackStatus: {}, myCases: [], myTasks: [], assignedTasks: [], assignedError: '', resources: [], slots: [], fellowLeave: [], fellowConsult: [], fellowReport: [], fellowNames: [], fellowError: '', osce: { ready: true, settings: null, examinees: [], topics: [], stations: [], attempts: [], suggestions: [], error: '' }, soe: { ready: false, allow: false, stations: [], attempts: [], error: '' }, trainees: [], approvedLeave: [], reminderLog: [], reminderLogError: '', mcq: { ready: false, questions: [], attempts: [], reviews: [], examinees: [], error: '' } });
+  const empty = () => ({ members: [], cfg: {}, periods: [], clinicEdits: [], oncall: [], pres: [], rec: [], subs: [], accounts: [], names: [], keptNames: {}, library: [], inref: [], intake: [], places: [], panel: [], panelGrants: [], reportReq: [], queries: [], waits: [], clinicReq: [], slackRoutes: [], slackStatus: {}, myCases: [], myTasks: [], assignedTasks: [], assignedError: '', resources: [], slots: [], fellowLeave: [], fellowConsult: [], fellowReport: [], fellowNames: [], fellowError: '', osce: { ready: true, settings: null, examinees: [], topics: [], stations: [], attempts: [], suggestions: [], error: '' }, soe: { ready: false, allow: false, stations: [], attempts: [], error: '' }, trainees: [], approvedLeave: [], reminderLog: [], reminderLogError: '', mcq: { ready: false, questions: [], attempts: [], reviews: [], examinees: [], error: '' } });
   const S = { kind: 'supabase', me: { ready: false, role: 'none' }, data: empty() };
   const bookBank = { ready: false, questions: [], attempts: [], error: '' };
   let bookOwner = '';
@@ -52,10 +52,11 @@
     state: r.state === 'open' ? 'open' : 'closed',
     reason: r.reason || '',
     at: r.created_at || '',
+    createdByName: r.created_by_name || '',
   });
   const hhmm = (t) => (t ? String(t).slice(0, 5) : '');
-  const recordFromRow = (r) => Object.assign({}, r.data || {}, { id: r.id, type: r.type, memberId: r.member_id, status: r.status, uid: r.submitted_by, at: r.submitted_at, decidedAt: r.decided_at, note: r.decision_note || '' });
-  const RESERVED = ['id', 'type', 'memberId', 'status', 'uid', 'at', 'decidedAt', 'note'];
+  const recordFromRow = (r) => Object.assign({}, r.data || {}, { id: r.id, type: r.type, memberId: r.member_id || r.member_key || '', memberName: r.member_name || '', status: r.status, uid: r.submitted_by, at: r.submitted_at, decidedAt: r.decided_at, note: r.decision_note || '' });
+  const RESERVED = ['id', 'type', 'memberId', 'memberName', 'status', 'uid', 'at', 'decidedAt', 'note'];
   const dataOf = (o) => { const d = Object.assign({}, o); RESERVED.forEach((k) => { delete d[k]; }); return d; };
 
   function clearOsceClientState() {
@@ -281,12 +282,30 @@
     config.forEach((row) => { d.cfg[row.key] = row.value; });
     d.periods = periods.map(periodFromRow);
     d.clinicEdits = (clinicEditRows || []).map(clinicEditFrom);
-    d.oncall = oncall.map((r) => ({ id: r.id, from: r.week_start, to: r.week_end, memberId: r.member_id || '', note: r.note || '' }));
-    d.pres = pres.map((r) => ({
-      id: r.id, date: r.date, kind: r.kind, memberId: r.member_id || '', topic: r.topic || '', note: r.note || '',
-      startTime: hhmm(r.start_time), endTime: hhmm(r.end_time), filePath: r.file_path || '', fileName: r.file_name || '',
-    }));
-    const all = records.map(recordFromRow);
+    d.keptNames = {};
+    try {
+      const keptRows = must(await sb.from('kept_names').select('member_id, name')) || [];
+      keptRows.forEach((r) => { if (r.member_id && r.name) d.keptNames[r.member_id] = r.name; });
+    } catch (e) { /* the account-deletion script is not applied yet */ }
+    const remember = (id, name) => { if (id && name && !d.keptNames[id]) d.keptNames[id] = name; };
+    d.oncall = oncall.map((r) => {
+      const id = r.member_id || r.member_key || '';
+      remember(id, r.member_name);
+      return { id: r.id, from: r.week_start, to: r.week_end, memberId: id, memberName: r.member_name || '', note: r.note || '' };
+    });
+    d.pres = pres.map((r) => {
+      const id = r.member_id || r.member_key || '';
+      remember(id, r.member_name);
+      return {
+        id: r.id, date: r.date, kind: r.kind, memberId: id, memberName: r.member_name || '', topic: r.topic || '', note: r.note || '',
+        startTime: hhmm(r.start_time), endTime: hhmm(r.end_time), filePath: r.file_path || '', fileName: r.file_name || '',
+      };
+    });
+    const all = records.map((row) => {
+      const rec = recordFromRow(row);
+      remember(rec.memberId, row.member_name);
+      return rec;
+    });
     d.rec = all.filter((r) => r.status === 'approved');
     d.subs = role === 'admin'
       ? all.filter((r) => r.status !== 'approved' || r.uid !== session.user.id)
@@ -300,6 +319,7 @@
       d.fellowLeave = fellowLeave.map(fellowLeaveFrom);
       d.fellowConsult = fellowConsult.map(fellowConsultFrom);
       d.fellowReport = fellowReport.map(fellowReportFrom);
+      [d.fellowLeave, d.fellowConsult, d.fellowReport].forEach((rows) => rows.forEach((r) => remember(r.memberId, r.memberName)));
       d.fellowError = '';
     } catch (e) {
       d.fellowLeave = [];
@@ -931,6 +951,17 @@
     clearOsceClientState();
     await S.reload('signout');
   };
+  S.deleteAccount = async (userId) => {
+    must(await sb.rpc('delete_account', { target: userId }));
+    if (session && session.user && session.user.id === userId) {
+      try { await sb.auth.signOut(); } catch (e) { /* the sign-in is already gone */ }
+      session = null;
+      clearOsceClientState();
+      await S.reload('signout');
+      return;
+    }
+    await S.reload();
+  };
   S.resetPassword = async (email) => { must(await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname + '?recovery=1' })); };
   S.updatePassword = async (password) => { must(await sb.auth.updateUser({ password })); recovering = false; await S.reload(); };
   S.requestMember = async (memberId) => { must(await sb.rpc('request_member', { p_member: memberId })); await S.reload(); };
@@ -1017,11 +1048,11 @@
     });
     return Object.assign({}, patch, { access });
   }
-  const fellowLeaveFrom = (r) => ({ id: r.id, memberId: r.member_id || '', from: String(r.date_from || '').slice(0, 10), to: String(r.date_to || '').slice(0, 10), leaveType: r.leave_type || '', notes: r.notes || '' });
+  const fellowLeaveFrom = (r) => ({ id: r.id, memberId: r.member_id || r.member_key || '', memberName: r.member_name || '', from: String(r.date_from || '').slice(0, 10), to: String(r.date_to || '').slice(0, 10), leaveType: r.leave_type || '', notes: r.notes || '' });
   const fellowLeaveTo = (r) => ({ id: r.id, member_id: r.memberId, date_from: r.from, date_to: r.to, leave_type: r.leaveType || '', notes: r.notes || '' });
-  const fellowConsultFrom = (r) => ({ id: r.id, memberId: r.member_id || '', date: String(r.case_date || '').slice(0, 10), initials: r.initials || '', mrn3: r.mrn3 || '', team: r.team || '', notes: r.notes || '' });
+  const fellowConsultFrom = (r) => ({ id: r.id, memberId: r.member_id || r.member_key || '', memberName: r.member_name || '', date: String(r.case_date || '').slice(0, 10), initials: r.initials || '', mrn3: r.mrn3 || '', team: r.team || '', notes: r.notes || '' });
   const fellowConsultTo = (r) => ({ id: r.id, member_id: r.memberId, case_date: r.date, initials: r.initials || '', mrn3: r.mrn3 || '', team: r.team || '', notes: r.notes || '' });
-  const fellowReportFrom = (r) => ({ id: r.id, memberId: r.member_id || '', date: String(r.case_date || '').slice(0, 10), mrn: r.mrn || '', notes: r.notes || '' });
+  const fellowReportFrom = (r) => ({ id: r.id, memberId: r.member_id || r.member_key || '', memberName: r.member_name || '', date: String(r.case_date || '').slice(0, 10), mrn: r.mrn || '', notes: r.notes || '' });
   const fellowReportTo = (r) => ({ id: r.id, member_id: r.memberId, case_date: r.date, mrn: r.mrn || '', notes: r.notes || '' });
   S.saveFellowLeave = async (r) => after(await sb.from('fellow_leave').upsert(fellowLeaveTo(r)), (d) => put(d.fellowLeave, fellowLeaveFrom(fellowLeaveTo(r))));
   S.deleteFellowLeave = async (id) => after(await sb.from('fellow_leave').delete().eq('id', id), (d) => drop(d.fellowLeave, id));
@@ -1081,7 +1112,7 @@
   }
   function svcServiceFrom(r) { return { id: r.id, name: r.name, sort: r.sort || 0, active: r.active !== false }; }
   function svcSessionFrom(r) { return { id: r.id, memberId: r.member_id, day: r.day, half: r.half, note: r.note || '' }; }
-  function svcVisitFrom(r) { return { id: r.id, memberId: r.member_id || '', memberName: r.member_name || '', serviceId: r.service_id, providerId: r.provider_id || '', date: String(r.visit_date || '').slice(0, 10), half: r.half, clinic: r.excused_clinic, status: r.status || 'planned', note: r.note || '', at: r.created_at || '', updatedAt: r.updated_at || '' }; }
+  function svcVisitFrom(r) { return { id: r.id, memberId: r.member_id || r.member_key || '', memberName: r.member_name || '', serviceId: r.service_id, providerId: r.provider_id || r.provider_key || '', providerName: r.provider_name || '', date: String(r.visit_date || '').slice(0, 10), half: r.half, clinic: r.excused_clinic, status: r.status || 'planned', note: r.note || '', at: r.created_at || '', updatedAt: r.updated_at || '' }; }
   const svcVisitRow = (v) => ({ id: v.id, member_id: v.memberId, service_id: v.serviceId, provider_id: v.providerId || null, visit_date: v.date, half: v.half, excused_clinic: v.clinic, status: v.status || 'planned', note: v.note || null });
   S.saveSvcVisit = async (v) => after(await sb.from('resident_service_visits').upsert(svcVisitRow(v)), (d) => { if (d.svc) put(d.svc.visits, svcVisitFrom(svcVisitRow(v))); });
   S.deleteSvcVisit = async (id) => after(await sb.from('resident_service_visits').delete().eq('id', id), (d) => { if (d.svc) drop(d.svc.visits, id); });
