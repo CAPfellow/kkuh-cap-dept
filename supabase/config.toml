@@ -1,0 +1,8 @@
+# Function settings only. This file does not schedule jobs or change the database.
+project_id = "kkuh-cap-dept"
+
+# Postgres calls reminder-mail with the project secret key on the apikey header.
+# New secret keys (sb_secret_...) are not JWTs, so the gateway JWT check stays off.
+# The function itself rejects every caller that does not present a service secret.
+[functions.reminder-mail]
+verify_jwt = false

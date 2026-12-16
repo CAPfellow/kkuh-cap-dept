@@ -3,14 +3,63 @@
 --
 -- Applied schema 583bda6 already defaults these four functions to
 -- https://kkuh-cap-hub.netlify.app. This file creates them again with that
--- same default, so a copy that still says https://capsychiatry.org is replaced
--- and a second run changes nothing.
+-- same default, so a copy that still says https://capsychiatry.org is replaced.
+-- Running the file again leaves that address as it is.
 --
--- CREATE OR REPLACE keeps existing EXECUTE grants. This file does not grant
--- or revoke. anon stays without EXECUTE. authenticated keeps EXECUTE only on
--- the functions that already had it (schedule_send and service_visits_send).
--- reminder_deliver and digest_html stay non-executable, as do resend_key,
--- email_send, and handle_new_user (they are not replaced here).
+-- CREATE OR REPLACE keeps existing EXECUTE grants. This file does not grant.
+-- The only revoke is the new reminder_send_gmail function. anon stays without
+-- EXECUTE. authenticated keeps EXECUTE only on the functions that already had
+-- it (schedule_send and service_visits_send).
+-- reminder_deliver is replaced in place and stays non-executable. It sends
+-- through reminder_send_gmail (Gmail SMTP via reminder-mail), not Resend.
+-- digest_html stays non-executable. resend_key, email_send, and
+-- handle_new_user are not replaced. email_send remains the Resend path for
+-- schedule and service-visit mail. reminder_record_http_errors is replaced
+-- so a failed send is recorded against reminder-mail. reminder_send_gmail is
+-- revoked from public, anon, and authenticated. Both stay non-executable.
+
+create or replace function public.reminder_send_gmail(p_to text, p_subject text, p_html text) returns bigint
+language plpgsql security definer set search_path = public, vault as $$
+declare
+  v_url text;
+  v_key text;
+  v_id bigint;
+begin
+  select s.decrypted_secret into v_url
+    from vault.decrypted_secrets s
+   where s.name = 'supabase_url'
+   limit 1;
+  select s.decrypted_secret into v_key
+    from vault.decrypted_secrets s
+   where s.name = 'secret_key'
+   limit 1;
+
+  v_url := rtrim(btrim(coalesce(v_url, '')), '/');
+  v_key := btrim(coalesce(v_key, ''));
+
+  if v_url = '' or v_key = '' then
+    raise exception 'Reminder mail is not configured. Set vault secrets supabase_url and secret_key, and set edge secret GMAIL_SMTP_APP_PASSWORD on reminder-mail.';
+  end if;
+  if v_url !~ '^https://[A-Za-z0-9.-]+\.supabase\.co$' then
+    raise exception 'Vault secret supabase_url must be the project API origin, https://<project-ref>.supabase.co.';
+  end if;
+
+  select net.http_post(
+    url := v_url || '/functions/v1/reminder-mail',
+    body := jsonb_build_object('to', p_to, 'subject', p_subject, 'html', p_html),
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'apikey', v_key
+    ),
+    timeout_milliseconds := 15000
+  ) into v_id;
+  return v_id;
+end $$;
+
+revoke all on function public.reminder_send_gmail(text, text, text) from public, anon, authenticated;
+
+comment on function public.reminder_send_gmail(text, text, text) is
+  'Queues one reminder through the reminder-mail edge function (Gmail SMTP on port 465). Not granted to anon or authenticated. Does not read or change test mode.';
 
 create or replace function public.reminder_deliver(
   p_kind text,
@@ -90,7 +139,7 @@ begin
   end if;
 
   begin
-    v_id := public.email_send(p_kind, v_to, v_subject, public.email_wrap(v_html, v_site));
+    v_id := public.reminder_send_gmail(v_to, v_subject, public.email_wrap(v_html, v_site));
   exception when others then
     perform public.reminder_log(
       p_kind, p_target, p_item, p_on, p_intended, v_to, 'failed', v_subject, left(sqlerrm, 500), null
@@ -101,9 +150,39 @@ begin
   perform public.reminder_log(
     p_kind, p_target, p_item, p_on, p_intended, v_to, 'sent', v_subject, v_note, v_id
   );
-  -- Resend allows 10 requests a second. One send every 0.2 seconds stays under that.
+  -- Short pause between Gmail SMTP handshakes.
   perform pg_sleep(0.2);
   return 'sent';
+end $$;
+
+create or replace function public.reminder_record_http_errors() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if to_regclass('net._http_response') is null then
+    return;
+  end if;
+  update public.reminder_sent s
+     set status = 'failed',
+         note = left(coalesce(
+           nullif(resp.error_msg, ''),
+           case when coalesce(resp.timed_out, false) then 'timed out waiting for reminder-mail'
+                else 'reminder-mail HTTP ' || coalesce(resp.status_code::text, '?')
+                     || case
+                          when coalesce(resp.content, '') = '' then ''
+                          else ': ' || left(resp.content, 240)
+                        end
+           end
+         ), 500)
+    from net._http_response resp
+   where s.status = 'sent'
+     and s.request_id is not null
+     and s.request_id = resp.id
+     and s.sent_at > now() - interval '8 days'
+     and (
+       coalesce(resp.status_code, 0) >= 400
+       or coalesce(resp.error_msg, '') <> ''
+       or coalesce(resp.timed_out, false)
+     );
 end $$;
 
 create or replace function public.schedule_send(p_channel text, p_member text, p_email text, p_scope text, p_from date, p_to date) returns jsonb
