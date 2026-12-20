@@ -74,10 +74,9 @@
   const ST = () => cfg().settings || {};
   const adminName = () => ST().adminName || 'the admin';
   const isAdmin = () => ME.role === 'admin';
-  const adminLike = (role) => role === 'admin';
-  const pageRole = (role) => role;
-  const ownerOnlyAccount = () => false;
   const canSubmit = () => isAdmin() || (ME.role === 'resident' && !!ME.memberId);
+  const KEPT_ROLES = ['admin', 'resident', 'fellow', 'consultant', 'viewer', 'rotresident', 'rotfellow', 'cliniccoord', 'rescoord', 'chief', 'pending'];
+  const KEPT_RECORD_TYPES = ['case', 'cl', 'consult', 'clinicnew', 'leave', 'topic', 'link'];
 
   // Account roles. Consultants and fellows read the department pages and change nothing.
   // Rotators see the clinic schedule and the Monday activities only.
@@ -98,7 +97,6 @@
   const ADMIN_PAGES = ['approvals', 'accounts', 'settings'];
   // The role's usual pages, plus any pages given to this account, minus any taken away.
   function accountPages(role, memberId, add, remove) {
-    role = pageRole(role);
     const member = MI[memberId];
     const saved = role !== 'admin' && member && Array.isArray(member.pages);
     let base;
@@ -144,12 +142,12 @@
     const rem = a.access_remove || [];
     if (page === 'home') return true;
     if (rem.indexOf(page) >= 0) return false;
-    if (add.indexOf(page) >= 0 && !(!adminLike(a.role) && ADMIN_PAGES.indexOf(page) >= 0)) return true;
+    if (add.indexOf(page) >= 0 && !(a.role !== 'admin' && ADMIN_PAGES.indexOf(page) >= 0)) return true;
     const member = a.member_id ? MI[a.member_id] : null;
-    const pages = !adminLike(a.role) && member && Array.isArray(member.pages) ? member.pages : null;
+    const pages = a.role !== 'admin' && member && Array.isArray(member.pages) ? member.pages : null;
     if (pages && ADMIN_PAGES.indexOf(page) >= 0) return false;
     const roleHas = pages ? false : accountPages(a.role, a.member_id, [], []).indexOf(page) >= 0;
-    return PA().grantHeld(pageRole(a.role), pages, page, roleHas, false);
+    return PA().grantHeld(a.role, pages, page, roleHas);
   }
   function pageOpen(a, page) {
     if (!a || a.locked || a.role === 'locked' || a.role === 'pending' || a.role === 'signedout' || a.role === 'none') return false;
@@ -159,11 +157,10 @@
     return pageOpen(a, page);
   }
   const canSee = (page) => menuOpen(meRecord(), page);
-  const ownerView = () => isAdmin();
 
   const TYPES = {
     case: { label: 'New case', page: 'cases' },
-    cl: { label: 'CL round case', page: 'clcounts' },
+    cl: { label: 'CL case', page: 'clcounts' },
     consult: { label: 'Consultation', page: 'consults' },
     clinicnew: { label: 'Clinic new patient', page: 'clinicnew' },
     leave: { label: 'Leave', page: 'leave' },
@@ -184,7 +181,6 @@
   const hasSpeaker = (p) => p.kind === 'talk' || p.kind === 'course';
   const timeRange = (p) => (p.startTime ? `${p.startTime}${p.endTime ? ' – ' + p.endTime : ''}` : '');
   const LEAVE_TYPES = ['Annual', 'Emergency', 'Sick', 'Educational / conference', 'Other'];
-  const SESSIONS = [['AM', 'Morning'], ['PM', 'Afternoon'], ['Day', 'Whole day']];
 
   // ================================================================ members
   function rebuildIndex() { MI = {}; (D.members || []).forEach((m) => { MI[m.id] = m; }); }
@@ -352,8 +348,7 @@
   // ================================================================ records & turns
   const recs = (type) => (D.rec || []).filter((r) => r.type === type);
   const subsOf = (type, status) => (D.subs || []).filter((s) => s.type === type && (!status || s.status === status));
-  // co-sign requests are answered by the consultant they were sent to, not on the Approvals page
-  const pendingAll = () => (D.subs || []).filter((s) => s.status === 'pending');
+  const pendingAll = () => (D.subs || []).filter((s) => s.status === 'pending' && KEPT_RECORD_TYPES.indexOf(s.type) >= 0);
   function leftOut(kind, key, id) {
     const out = ((cfg().orders || {}).out) || {};
     const list = kind === 'clinic' ? (((out.clinic || {})[key]) || []) : (out[key] || []);
@@ -395,8 +390,6 @@
   }
   function turnFor(type, m) {
     const pm = prevMonthOf(m);
-    // A medical report counts when it is assigned. Approving it later does not move the turn.
-    // Older reports that were logged before assignments still count.
     return turnInfo(m, orderFor(type, m), pm ? orderFor(type, pm) : null, (r) => r.type === type, null);
   }
   function turnClinic(key, m) {
@@ -484,20 +477,13 @@
     for (let i = 0; i < cats.length; i++) if (cats[i][2] && cats[i][2].indexOf(role) >= 0) return i;
     return cats.length;
   }
-  function switchPage() {
-    return false;
-  }
-  function accessCatalogReady() {
-    return true;
-  }
   function accessViewOpen(a, page) {
     return menuOpen(a, page);
   }
   function accessEditable(a, page) {
-    if (!a || a.locked || a.role === 'pending') return false;
+    if (!a || a.locked || a.role === 'pending' || KEPT_ROLES.indexOf(a.role) < 0) return false;
     const key = grantKey(page);
     if (a.user_id === ME.uid && key === 'accounts') return false;
-    if (ownerOnlyAccount(a)) return false;
     return true;
   }
   function accessMarkHtml(page) {
@@ -1125,7 +1111,6 @@
       default: return '';
     }
   }
-  const sessionLabel = (v) => (SESSIONS.find((x) => x[0] === v) || [v, v])[1];
   function subItem(s) {
     return `<div class="item"><div class="main"><div><b>${esc(TYPES[s.type] ? TYPES[s.type].label : s.type)}</b> · ${subSummary(s)}</div><div class="small muted">Sent ${esc(fmtStamp(s.at))}${s.note ? ` · Note from ${esc(adminName())}: ${esc(s.note)}` : ''}</div></div><div class="side">${pill(s.status)}${s.status === 'pending' ? btn('cancel-sub', 'Withdraw', `data-id="${esc(s.id)}"`, 'sm ghost') : ''}</div></div>`;
   }
@@ -1486,7 +1471,7 @@
     const cons = cover.consultantId ? mname(cover.consultantId) : 'not chosen yet';
     const psy = cover.psychologistId ? mname(cover.psychologistId) : 'not chosen yet';
     const edit = isAdmin() ? btn('cl-cover', 'Choose', '', 'sm') : '';
-    const numbers = ownerView() && counts && !counts.failed && counts.admission != null ? btn('cl-counts-edit', 'Edit numbers', '', 'sm ghost') : '';
+    const numbers = isAdmin() && counts && !counts.failed && counts.admission != null ? btn('cl-counts-edit', 'Edit numbers', '', 'sm ghost') : '';
     const endorsed = endN ? ` ${endN} endorsed from last month ${endN === 1 ? 'is' : 'are'} listed below and not included in these numbers.` : '';
     const box = (label, n) => `<div class="stat"><div class="label">${esc(label)}</div><div class="num">${esc(n)}</div></div>`;
     const note = (text) => `<p class="small muted" style="margin:6px 0 0">${text}</p>`;
@@ -1502,14 +1487,10 @@
     const editRow = numbers ? `<div class="row">${numbers}</div>` : '';
     return `<section class="panel"><h2>This month</h2>${editRow}<div class="cl-month"><div>${split}</div>${who}</div></section>`;
   }
-  // People who cannot read CL case rows still see the month totals.
-  // The clinic coordinator is one. So is anyone who has Monthly CL Counts without CL Round.
+  // Non-admin accounts see the aggregate month totals. Case rows stay with the admin.
   function clSummaryOnly() {
-    // Case rows stay on CL Round. When that page is closed, or this account
-    // cannot open it, the month totals come from the aggregate function.
-    return ME.role === 'cliniccoord' || !canSee('clcounts');
+    return !isAdmin();
   }
-  // The same month counts for CL round and Monthly CL Counts.
   // Shown number = approved new cases + the admin's adjustment for that month.
   function clMonthCounts(m) {
     let raw;
@@ -1532,10 +1513,9 @@
     const shown = PA() ? PA().clShown(raw, adjust) : raw;
     return { counts: shown, endN, error: '' };
   }
-  // Adding a case writes a CL round row. The coordinator does not get that,
-  // and neither does an account that cannot open CL Round.
+  // Only the admin can insert a CL case row. Residents and coordinators cannot.
   function canAddClCase() {
-    return canSubmit() && ME.role !== 'cliniccoord' && canSee('clcounts');
+    return isAdmin();
   }
   function openClCover() {
     const cur = ((cfg().clcover || {})[UI.month]) || {};
@@ -1567,7 +1547,7 @@
     await S.saveCfg({ clCountAdjust: all });
   }
   function openClCounts() {
-    if (!ownerView() || !PA()) return;
+    if (!isAdmin() || !PA()) return;
     const pack = clMonthCounts(UI.month);
     const c = pack.counts || {};
     if (c.failed || c.admission == null) return;
@@ -2035,6 +2015,7 @@
   }
   function groupTitle(g, label) {
     if (!isAdmin()) return esc(label);
+    if (g === 'allied') return esc(label);
     const role = g === 'staff' ? 'cliniccoord' : g;
     return `<button type="button" class="as-title" data-act="access-default" data-grp="${esc(g)}" data-role="${esc(role)}">${esc(label)}</button>`;
   }
@@ -2119,7 +2100,7 @@
   }
   function pageApprovals() {
     const pend = pendingAll().sort(byKey('at'));
-    const done = (D.subs || []).filter((s) => s.status !== 'pending').sort((a, b) => String(b.decidedAt || b.at).localeCompare(String(a.decidedAt || a.at))).slice(0, 25);
+    const done = (D.subs || []).filter((s) => s.status !== 'pending' && KEPT_RECORD_TYPES.indexOf(s.type) >= 0).sort((a, b) => String(b.decidedAt || b.at).localeCompare(String(a.decidedAt || a.at))).slice(0, 25);
     const tools = pend.length > 1 ? btn('approve-all', `Approve all ${pend.length}`, '', 'ok') : '';
     let html = head('Approvals', 'Updates from residents wait here until you approve them. Approved items count straight away.', tools);
     const uids = [...new Set(pend.filter((s) => s.type === 'link').map((s) => s.uid))];
@@ -2156,7 +2137,7 @@
     return Array.isArray(access[role]) ? access[role] : [];
   }
   function builtinPages(role, memberId) {
-    if (!role || role === 'pending') return [];
+    if (!role || role === 'pending' || KEPT_ROLES.indexOf(role) < 0) return [];
     const ids = ['home'];
     const add = (id) => { if (PAGES.indexOf(id) >= 0 && !ids.includes(id)) ids.push(id); };
     if (LIMITED[role]) {
@@ -2169,7 +2150,7 @@
     return ids;
   }
   function pagesOpenTo(role, memberId) {
-    role = pageRole(role);
+    if (!role || role === 'pending' || KEPT_ROLES.indexOf(role) < 0) return [];
     const custom = savedRolePages(role);
     if (!custom) return builtinPages(role, memberId);
     const ids = ['home'];
@@ -2183,8 +2164,7 @@
     return ids;
   }
   function accessChange(role, memberId) {
-    role = pageRole(role);
-    if (!role || role === 'pending') return ['No access yet. They only see a “who are you?” question.'];
+    if (!role || role === 'pending' || KEPT_ROLES.indexOf(role) < 0) return ['No access yet. They only see a “who are you?” question.'];
     if (role === 'admin') return [
       'Approves or declines what residents send.',
       'Edits the schedule, the rosters, the department list, accounts and settings.',
@@ -2222,7 +2202,7 @@
     const key = grantKey(id);
     if (!a || a.role === 'pending') return true;
     if (id === 'home' || ADMIN_PAGES.indexOf(id) >= 0) return true;
-    if (ownerOnlyAccount(a)) return true;
+    if (KEPT_ROLES.indexOf(a.role) < 0) return true;
     if (a.user_id === ME.uid && key === 'accounts') return true;
     return false;
   }
@@ -2244,7 +2224,7 @@
     const cards = accts.map((a) => {
       const open = accountPages(a.role, a.member_id, a.access_add, a.access_remove);
       const closed = known.filter((id) => open.indexOf(id) < 0);
-      const closedEditable = closed.filter((id) => id !== 'home' && (adminLike(a.role) || ADMIN_PAGES.indexOf(id) < 0));
+      const closedEditable = closed.filter((id) => id !== 'home' && (a.role === 'admin' || ADMIN_PAGES.indexOf(id) < 0));
       const who = a.member_id ? mname(a.member_id) : (a.email || 'Account');
       const unlinked = NEEDS_NAME.includes(a.role) && !a.member_id ? '<div class="small">This account is not linked to a department name, so requests cannot reach them.</div>' : '';
       const closedTicks = closedEditable.filter((id) => !accessTickRefused(a, id));
@@ -2252,7 +2232,7 @@
         ? '<div class="small" style="margin-top:6px">Give this account a role before changing pages.</div>'
         : `<div class="small" style="margin-top:8px"><b>Can open.</b></div><div class="chipline" style="margin-top:4px">${open.map((id) => accessChip(a, id, true)).join('')}</div>`
             + (closedTicks.length ? `<div class="small" style="margin-top:8px"><b>Closed.</b></div><div class="chipline" style="margin-top:4px">${closedTicks.map((id) => accessChip(a, id, false)).join('')}</div>` : '')
-            + (!adminLike(a.role) ? '<div class="small muted" style="margin-top:6px">Approvals, Accounts and Settings stay with the admin role.</div>' : '');
+            + (a.role !== 'admin' ? '<div class="small muted" style="margin-top:6px">Approvals, Accounts and Settings stay with the admin role.</div>' : '');
       return `<div class="item"><div class="main"><div><b>${esc(who)}</b> <span class="pill info">${esc(ROLE_LABEL[a.role] || 'Waiting')}</span></div><div class="small muted">${esc(a.email || '')}</div>${unlinked}${pages}<div class="small" style="margin-top:8px"><b>Can change.</b> ${accessChange(a.role, a.member_id).map((line) => esc(line)).join(' ')}</div></div></div>`;
     }).join('');
     let html = `<section class="panel"><h2>What each account can do <span class="muted">${accts.length}</span></h2><p class="small muted" style="margin:0 0 8px">Press Add or Remove. This changes the menu for that account. It does not change the role. Locked in database closes the rows. A shared list stays while another open page still needs it. Admin only stays with the admin, and those pages have no Add or Remove. Home stays open. You cannot take Accounts off your own account.</p>${cards ? `<div class="list">${cards}</div>` : emptyBox('No accounts yet', '')}</section>`;
@@ -2265,7 +2245,7 @@
     const theirs = String(a.email || '').toLowerCase() === ownerMail;
     const mine = a.user_id === ME.uid && String(ME.email || '').toLowerCase() === ownerMail;
     if (theirs && !mine) return '';
-    if (ownerOnlyAccount(a) && a.user_id !== ME.uid) return '';
+    if (KEPT_ROLES.indexOf(a.role) < 0 && a.user_id !== ME.uid) return '';
     return btn('delete-account', 'Delete account', `data-uid="${esc(a.user_id)}" data-who="${esc(a.email || 'this account')}"`, 'sm danger');
   }
   function openDeleteAccount(uid, who) {
@@ -2296,11 +2276,9 @@
     html += `<section class="panel"><h2>Roles</h2><div class="stack small"><div><b>Admin</b> — approves updates and edits schedules, rosters and the department list.</div><div><b>Resident</b> — psychiatry R3/R4. Logs their own cases, consultations, clinic new patients and leave. Each one waits for your approval.</div><div><b>Fellow</b> — reads the department pages. Give them their department name so fellow tracking can name them.</div><div><b>Consultant</b> — reads the department pages.</div><div><b>Rotating resident</b> and <b>Rotating fellow</b> — the clinic schedule and the Monday activities. Records and leave stay closed.</div><div><b>Clinic coordinator</b> — the clinic schedule, who is receiving the consultation calls, and the monthly CL counts.</div><div><b>Resident coordinator</b> — the clinic schedule, the Monday activities, the consultation-call weeks, and each resident’s leave days.</div><div><b>Chief resident</b> — the clinic schedule and the Monday activities.</div><div><b>Viewer</b> — anyone else who only needs to look.</div><div><b>Waiting</b> — a new account with no access yet.</div></div></section>`;
     html += accts.length ? `<div class="tw"><table class="t"><thead><tr><th>Email</th><th>Asked to be</th><th>Role</th><th>Department name</th><th></th></tr></thead><tbody>${accts.map((a) => {
       const switches = '';
-      if (ownerOnlyAccount(a)) {
-        return `<tr><td class="small">${esc(a.email || '')}${a.user_id === ME.uid ? ' <span class="pill info">you</span>' : ''}</td><td class="small">${a.member_id ? esc(mname(a.member_id)) : '<span class="muted">—</span>'}</td><td><span class="pill info">${esc(ROLE_LABEL[a.role] || a.role)}</span></td><td class="small muted">Only the owner can change this account.</td><td class="acts">${accountDeleteBtn(a)}</td></tr>`;
-      }
+      const shownRole = KEPT_ROLES.indexOf(a.role) >= 0 ? a.role : 'pending';
       const nameCell = `<select class="inp" id="mem-${esc(a.user_id)}" aria-label="Department name"><option value="">—</option>${opts.map((id) => `<option value="${esc(id)}" ${(a.member_id || a.requested_member) === id ? 'selected' : ''}>${esc(MI[id].name)}</option>`).join('')}</select>`;
-      return `<tr><td class="small">${esc(a.email || '')}${a.user_id === ME.uid ? ' <span class="pill info">you</span>' : ''}${switches}</td><td class="small">${a.requested_member ? esc(mname(a.requested_member)) : '<span class="muted">—</span>'}</td><td><select class="inp" id="role-${esc(a.user_id)}" aria-label="Role">${ROLE_OPTS.map(([v, l]) => `<option value="${esc(v)}" ${a.role === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></td><td>${nameCell}</td><td class="acts">${btn('acct-save', 'Save', `data-uid="${esc(a.user_id)}"`, 'sm primary')}${accountDeleteBtn(a)}</td></tr>`;
+      return `<tr><td class="small">${esc(a.email || '')}${a.user_id === ME.uid ? ' <span class="pill info">you</span>' : ''}${switches}</td><td class="small">${a.requested_member ? esc(mname(a.requested_member)) : '<span class="muted">—</span>'}</td><td><select class="inp" id="role-${esc(a.user_id)}" aria-label="Role">${ROLE_OPTS.map(([v, l]) => `<option value="${esc(v)}" ${shownRole === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></td><td>${nameCell}</td><td class="acts">${btn('acct-save', 'Save', `data-uid="${esc(a.user_id)}"`, 'sm primary')}${accountDeleteBtn(a)}</td></tr>`;
     }).join('')}</tbody></table></div>` : emptyBox('No accounts yet', 'People appear here after they create an account on the sign-in page.');
     return html;
   }
@@ -2511,7 +2489,7 @@
       return;
     }
     if (type === 'cl') {
-      openModal(editing ? 'Edit CL round case' : 'Add a CL round case', [
+      openModal(editing ? 'Edit CL case' : 'Add a CL case', [
         memberField(type, rec),
         F.date('date', 'Round date', rec ? rec.date : today, { req: true }),
         F.radios('round', 'Admission or consultation', [['admission', 'Admission'], ['consultation', 'Consultation']], clRound(rec), { req: !rec || !!clRound(rec) }),
@@ -2794,8 +2772,8 @@
   function openMemberAccess(m) {
     if (!isAdmin() || !m) return;
     const acct = accountOfMember(m.id);
-    if (acct && ownerOnlyAccount(acct)) {
-      openModal(m.name, '<p style="margin:0">Only the owner can change this account.</p>', {});
+    if (acct && KEPT_ROLES.indexOf(acct.role) < 0) {
+      openModal(m.name, '<p style="margin:0">Give this account a role on the Accounts page before changing pages.</p>', {});
       return;
     }
     if (acct && acct.role === 'pending') {
@@ -2804,7 +2782,7 @@
     }
     const linked = !!(acct && acct.user_id && acct.role);
     const boxes = personAccessPages().map(([id, label]) => {
-      const adminKeeps = linked && adminLike(acct.role) && id === 'svc';
+      const adminKeeps = linked && acct.role === 'admin' && id === 'svc';
       const svcLocked = !linked && id === 'svc';
       const on = adminKeeps || (linked ? !!durableOpen(acct, id) : personPageOn(m, id));
       const dis = (adminKeeps || svcLocked) ? ' disabled' : '';
@@ -2814,7 +2792,7 @@
     const note = linked
       ? 'Home stays open. This changes the menu for this account. It does not change the role. Service visit is not one of the usual pages. Tick it to open it for this person, or clear it to close it.'
       : 'This name has no account yet. The list is saved on the name.';
-    const adminNote = linked && adminLike(acct.role) ? '<p class="small muted" style="margin:0">The admin always keeps Service visit.</p>' : '';
+    const adminNote = linked && acct.role === 'admin' ? '<p class="small muted" style="margin:0">The admin always keeps Service visit.</p>' : '';
     openModal('Pages for ' + m.name, `<div class="checks" id="member-access">${boxes}</div>${adminNote}`, {
       wide: true,
       intro: note,
@@ -2834,13 +2812,13 @@
       want.push(id);
     });
     const acct = accountOfMember(m.id);
-    if (acct && ownerOnlyAccount(acct)) throw new Error('Only the owner can change this account.');
+    if (acct && KEPT_ROLES.indexOf(acct.role) < 0) throw new Error('Give this account a role on the Accounts page first.');
     if (acct && acct.role === 'pending') throw new Error('Give this account a role on the Accounts page first.');
     if (acct && acct.user_id && acct.role) {
       if (!S.setAccess) throw new Error('Access cannot be saved from here.');
       const jobs = [];
       personAccessPages().forEach(([id, label]) => {
-        if (adminLike(acct.role) && id === 'svc') return;
+        if (acct.role === 'admin' && id === 'svc') return;
         const open = want.indexOf(id) >= 0;
         if (open !== !!durableOpen(acct, id)) jobs.push({ id, label, open });
       });
@@ -2853,7 +2831,7 @@
         } catch (err) {
           const done = saved.length ? `Saved ${saved.join(', ')}. ` : '';
           let message = (err && err.message) || 'Could not save.';
-          if (jobs[i].id === 'clcounts' && /unknown page/i.test(message)) message = 'Monthly CL Counts is not its own page in the database yet. Apply the SQL update, then save this tick. Until then it follows CL Round.';
+          if (jobs[i].id === 'clcounts' && /unknown page/i.test(message)) message = 'Monthly CL Counts is not its own page in the database yet. Apply the schema update, then save this tick.';
           throw new Error(`${done}Not saved for ${jobs[i].label}: ${message}`);
         }
       }
@@ -3256,7 +3234,6 @@
 
   async function saveAccessEdit() {
     if (!isAdmin() || !S || !S.setAccess || !UI.accessDraft || UI.accessSaving) return;
-    if (!accessCatalogReady(UI.page)) return;
     const page = grantKey(UI.page);
     const rows = accessAccounts().filter((a) => accessEditable(a, page)).map((a) => ({ userId: a.user_id, open: durableOpen(a, page), name: accountLabel(a) }));
     const jobs = PA().changes(rows, UI.accessDraft).filter((job) => !(job.userId === ME.uid && page === 'accounts' && !job.open));
@@ -3471,7 +3448,7 @@
       const m = MI[el.dataset.id];
       const acct = accountOfMember(el.dataset.id);
       if (!m || !acct || acct.user_id === ME.uid) return;
-      if (ownerOnlyAccount(acct)) { toast('Only the owner can lock or unlock this account.', true); return; }
+      if (acct && KEPT_ROLES.indexOf(acct.role) < 0) { toast('Give this account a role first.', true); return; }
       const locking = el.dataset.lock === '1';
       confirmBox(locking ? `Lock ${m.name}?` : `Unlock ${m.name}?`, locking ? 'They can still sign in, but the hub stays closed until you unlock it.' : 'They can use the hub again.', locking ? 'Lock' : 'Unlock', () => S.setLock(acct.user_id, locking), locking ? 'Account locked' : 'Account unlocked');
     },
@@ -3500,7 +3477,7 @@
     'cl-cover': () => openClCover(),
     'cl-counts-edit': () => openClCounts(),
     'cl-counts-reset': () => {
-      if (!ownerView()) return;
+      if (!isAdmin()) return;
       run(async () => {
         await saveClAdjust(UI.month, 0, 0);
         closeModal();
@@ -3538,7 +3515,7 @@
       render();
     },
     'access-edit': () => {
-      if (ADMIN_PAGES.indexOf(UI.page) >= 0 || UI.page === 'home' || !accessCatalogReady(UI.page)) return;
+      if (ADMIN_PAGES.indexOf(UI.page) >= 0 || UI.page === 'home') return;
       const key = grantKey(UI.page);
       const draft = {};
       accessAccounts().forEach((a) => { draft[a.user_id] = durableOpen(a, key); });
@@ -3567,13 +3544,12 @@
           await S.setAccess(uid, page, open);
         } catch (err) {
           let message = (err && err.message) || 'Could not save.';
-          if (page === 'clcounts' && /unknown page/i.test(message)) message = 'Monthly CL Counts is not its own page in the database yet. Apply the SQL update, then save this tick. Until then it follows CL Round.';
+          if (page === 'clcounts' && /unknown page/i.test(message)) message = 'Monthly CL Counts is not its own page in the database yet. Apply the schema update, then save this tick.';
           throw new Error(message);
         }
         return open ? (pageTitle(page) + ' added') : (pageTitle(page) + ' removed');
       });
     },
-    'copy-link': (el) => copyText(el.dataset.text, el),
     'pres-file-open': (el) => {
       const p = (D.pres || []).find((x) => x.id === el.dataset.id);
       if (!p || !p.filePath || !S.presFileUrl) return;
@@ -3647,12 +3623,12 @@
     'auth-mode': (el) => { UI.auth = el.dataset.mode; render(); }
   };
   function recordsCSV() {
-    const cols = ['type', 'date', 'from', 'to', 'resident', 'level', 'clinic', 'answer', 'leave type', 'session', 'reason', 'details / notes',
-      'age', 'ward', 'referral', 'diagnosis', 'medications', 'plan', 'initials', 'dates', 'team', 'CL round'];
+    const cols = ['type', 'date', 'from', 'to', 'resident', 'level', 'clinic', 'answer', 'leave type', 'details / notes',
+      'age', 'ward', 'referral', 'diagnosis', 'medications', 'plan', 'initials', 'dates', 'team', 'CL count'];
     const q = (v) => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-    const rows = (D.rec || []).slice().sort((a, b) => String(a.date || a.from).localeCompare(String(b.date || b.from))).map((r) => [
+    const rows = (D.rec || []).filter((r) => KEPT_RECORD_TYPES.indexOf(r.type) >= 0).slice().sort((a, b) => String(a.date || a.from).localeCompare(String(b.date || b.from))).map((r) => [
       TYPES[r.type] ? TYPES[r.type].label : r.type, r.date || '', r.from || '', r.to || '', mname(r.memberId), (MI[r.memberId] || {}).level || '',
-      r.clinic ? clinicLabelKey(r.clinic) : '', r.saw || '', r.leaveType || '', r.session ? sessionLabel(r.session) : '', r.reason || '', r.details || r.notes || r.message || '',
+      r.clinic ? clinicLabelKey(r.clinic) : '', r.saw || '', r.leaveType || '', r.details || r.notes || '',
       r.age || '', r.ward || '', r.referral || '', r.dx || '', r.meds || '', r.plan || '',
       r.initials || '', caseDates(r).join('; '), r.team === 'primary' ? 'Primary team' : r.team === 'consult' ? 'Consultation team' : '',
       r.type === 'cl' ? clRoundLabel(r) : '',

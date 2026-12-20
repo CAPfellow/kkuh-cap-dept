@@ -7,23 +7,18 @@
   var ADMIN_ONLY = ['approvals', 'accounts', 'settings'];
   // The pages app_page ignores inside a saved members.pages list. Same array as the database.
   var PAGE_ADMIN = ['approvals', 'accounts', 'settings', 'svc'];
-  // One list, matched to database/schema.sql. A page is in exactly one group.
+  // One list of the pages this site still has. A page is in exactly one group.
   // home: Home cannot be closed. It reads the signed-in person's own member row.
   // database: closing the page blocks its rows. A shared table stays readable
-  //   while any page that needs it is still open. See the page-to-table map in
-  //   database/2026-11-29-true-page-lock.sql.
+  //   while any page that needs it is still open.
   // admin: the rows are limited to the admin role, or the page stays with that role.
   //   The settings and access config keys stay readable, because Home uses them.
-  // PARTIAL and MENU_ONLY are empty. Those pages are locked in the database now.
   var HOME = ['home'];
   var DATABASE = [
     'oncall', 'cases', 'clcounts', 'clinicnew', 'consults', 'leave',
     'schedule', 'pres', 'people', 'rosters', 'mine', 'svc',
     'fellow', 'fellowleave', 'fellowconsult', 'fellowreport', 'fellowscreen',
   ];
-  var PARTIAL = [];
-  var SWITCH = [];
-  var MENU_ONLY = [];
   var CATS = [
     ['consultant', 'Consultants', ['consultant']],
     ['fellow', 'Fellows', ['fellow']],
@@ -41,7 +36,6 @@
   function lockKind(page) {
     var key = grantKey(page);
     if (key === 'home') return 'home';
-    if (SWITCH.indexOf(key) >= 0) return 'switch';
     if (ADMIN_ONLY.indexOf(key) >= 0) return 'admin';
     if (DATABASE.indexOf(key) >= 0) return 'database';
     return 'menu';
@@ -51,7 +45,6 @@
     var kind = lockKind(page);
     if (kind === 'home') return 'Home stays open';
     if (kind === 'database') return 'Locked in database';
-    if (kind === 'switch') return 'Follows the examinee switch';
     if (kind === 'admin') return 'Admin only';
     return 'Menu only';
   }
@@ -81,7 +74,7 @@
   function lockEmpty(page) {
     var kind = lockKind(page);
     if (kind === 'home') return 'Home stays open for every account.';
-    if (kind === 'menu' || kind === 'partial') return 'Nobody with an account has this in the menu.';
+    if (kind === 'menu') return 'Nobody with an account has this in the menu.';
     return 'Nobody with an account can open this page.';
   }
 
@@ -185,9 +178,6 @@
     PAGE_ADMIN: PAGE_ADMIN,
     HOME: HOME,
     DATABASE: DATABASE,
-    PARTIAL: PARTIAL,
-    SWITCH: SWITCH,
-    MENU_ONLY: MENU_ONLY,
     CATS: CATS,
     grantKey: grantKey,
     lockKind: lockKind,

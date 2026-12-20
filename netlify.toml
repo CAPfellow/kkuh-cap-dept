@@ -8,10 +8,9 @@
 # The report-only policy lists every origin the pages load:
 #   scripts: this site, and the pinned supabase-js file on cdn.jsdelivr.net
 #   styles: this site, inline style attributes, fonts.googleapis.com
-#   fonts: this site, fonts.gstatic.com
+#   fonts: this site, and fonts.gstatic.com
 #   connections: this site, the Supabase project (https and wss), and the
 #   font hosts used by preconnect
-# The department site does not publish the old public forms.
 [[headers]]
   for = "/*"
   [headers.values]

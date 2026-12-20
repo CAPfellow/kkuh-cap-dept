@@ -1,152 +1,165 @@
--- Local verification for database/remove-mrn-and-cleanup.sql.
--- Uses synthetic rows only. Runs inside one transaction and rolls back.
+-- Local verification for the two-phase identifier cleanup.
+-- Applies database/dept/schema.sql, then restores the live identifier columns
+-- so the test matches production before Phase 1.
+-- Uses synthetic uuid rows only. Runs Phase 1 and Phase 2 twice.
 -- Pure ASCII.
 
 \set ON_ERROR_STOP on
 
-begin;
+do $roles$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'anon') then
+    create role anon nologin;
+  end if;
+  if not exists (select 1 from pg_roles where rolname = 'authenticated') then
+    create role authenticated nologin;
+  end if;
+end
+$roles$;
 
-create table if not exists public.records (
+create schema if not exists auth;
+create table if not exists auth.users (
+  id uuid primary key,
+  email text
+);
+create or replace function auth.uid() returns uuid
+language sql stable as $$
+  select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+$$;
+
+create schema if not exists storage;
+create table if not exists storage.buckets (
   id text primary key,
-  type text,
-  status text,
-  member_id text,
-  data jsonb
+  name text,
+  public boolean,
+  file_size_limit bigint
+);
+create table if not exists storage.objects (
+  id uuid primary key default gen_random_uuid(),
+  bucket_id text,
+  name text
+);
+create or replace function storage.foldername(name text) returns text[]
+language sql immutable as $$
+  select string_to_array(name, '/')
+$$;
+
+create schema if not exists vault;
+create table if not exists vault.decrypted_secrets (
+  name text primary key,
+  decrypted_secret text
 );
 
-create table if not exists public.config (
-  key text primary key,
-  value jsonb not null
+create schema if not exists net;
+create table if not exists net._http_response (
+  id bigint primary key,
+  status_code integer,
+  content text
 );
+create or replace function net.http_post(url text, body jsonb default '{}'::jsonb, params jsonb default '{}'::jsonb, headers jsonb default '{}'::jsonb, timeout_milliseconds integer default 5000)
+returns bigint language sql as $$ select 1::bigint $$;
 
-create table if not exists public.fellow_consult (
-  id uuid primary key,
-  member_id text,
-  case_date date,
-  initials text not null default '',
-  mrn3 text not null default '',
-  team text not null default '',
-  notes text not null default ''
-);
+\i database/dept/schema.sql
 
-create table if not exists public.fellow_report (
-  id uuid primary key,
-  member_id text,
-  case_date date,
-  mrn text not null default '',
-  notes text not null default ''
-);
+-- Production still has the identifier columns and their CHECK constraints.
+alter table public.fellow_consult add column if not exists mrn3 text not null default '';
+alter table public.fellow_report add column if not exists mrn text not null default '';
+alter table public.fellow_consult drop constraint if exists fellow_consult_mrn3;
+alter table public.fellow_consult
+  add constraint fellow_consult_mrn3 check (mrn3 ~ '^[0-9]{3}$');
+alter table public.fellow_report drop constraint if exists fellow_report_mrn;
+alter table public.fellow_report
+  add constraint fellow_report_mrn check (char_length(btrim(mrn)) between 1 and 20);
+
+insert into public.members (id, name, grp, sort) values
+  ('m-syn-1', 'Synthetic Fellow', 'fellow', 1);
 
 insert into public.records (id, type, status, member_id, data) values
-  ('syn-case-1', 'case', 'approved', 'm-syn-1',
-   '{"initials":"A.B.","mrn":"SYN-1001","clinic":"demo","notes":"synthetic"}'::jsonb),
-  ('syn-consult-1', 'consult', 'approved', 'm-syn-1',
-   '{"initials":"C.D.","mrn3":"123","patient_id":"SYN-P","team":"primary"}'::jsonb),
-  ('syn-cl-1', 'cl', 'approved', 'm-syn-1',
-   '{"date":"2027-01-04","national_id":"SYN-N","iqama":"SYN-I","file_no":"SYN-F","hosp_id":"SYN-H","medical_record":"SYN-M","referral":"synthetic"}'::jsonb);
+  ('11111111-1111-4111-8111-111111111101', 'case', 'approved', 'm-syn-1',
+   '{"initials":"A.B.","mrn":"SYN-1001","clinic":"demo","notes":"synthetic","nested":{"patient_id":"SYN-P","keep":"yes"},"items":[{"iqama":"SYN-I","ward":"7B"}]}'::jsonb),
+  ('11111111-1111-4111-8111-111111111102', 'consult', 'approved', 'm-syn-1',
+   '{"initials":"C.D.","mrn3":"123","team":"primary"}'::jsonb),
+  ('11111111-1111-4111-8111-111111111103', 'cl', 'approved', 'm-syn-1',
+   '{"date":"2027-01-04","national_id":"SYN-N","file_no":"SYN-F","hosp_id":"SYN-H","medical_record":"SYN-M","referral":"synthetic"}'::jsonb);
 
 insert into public.config (key, value) values
   ('activePages', '{"off":["schedule"]}'::jsonb),
   ('activePagesMine', '{"off":[]}'::jsonb),
   ('activePagesSplit', '{"ownerExempt":true}'::jsonb),
-  ('pagesSplit', 'true'::jsonb),
-  ('settings', '{"dept":"Synthetic"}'::jsonb);
+  ('pagesSplit', 'true'::jsonb)
+on conflict (key) do update set value = excluded.value;
 
 insert into public.fellow_consult (id, member_id, case_date, initials, mrn3, team, notes) values
-  ('11111111-1111-4111-8111-111111111111', 'm-syn-1', '2027-01-04', 'E.F.', '456', 'consult', 'synthetic');
+  ('22222222-2222-4222-8222-222222222201', 'm-syn-1', '2027-01-04', 'E.F.', '456', 'consult', 'synthetic');
 
 insert into public.fellow_report (id, member_id, case_date, mrn, notes) values
-  ('22222222-2222-4222-8222-222222222222', 'm-syn-1', '2027-01-05', 'SYN-2002', 'synthetic');
+  ('22222222-2222-4222-8222-222222222202', 'm-syn-1', '2027-01-05', 'SYN-2002', 'synthetic');
 
--- First run.
-update public.records r
-   set data = coalesce((
-     select jsonb_object_agg(e.key, e.value)
-       from jsonb_each(r.data) e
-      where e.key !~* '(mrn|patient|national|iqama|file_no|file_num|hosp_id|medical_record)'
-   ), '{}'::jsonb)
- where r.data is not null
-   and jsonb_typeof(r.data) = 'object'
-   and exists (
-     select 1
-       from jsonb_object_keys(r.data) k
-      where k ~* '(mrn|patient|national|iqama|file_no|file_num|hosp_id|medical_record)'
-   );
+\i database/remove-mrn-phase1-prep.sql
+\i database/remove-mrn-phase1-prep.sql
 
-alter table if exists public.fellow_consult drop column if exists mrn3;
-alter table if exists public.fellow_report drop column if exists mrn;
-
-delete from public.config
- where key in ('activePages', 'activePagesMine', 'activePagesSplit', 'pagesSplit');
-
--- Second run checks idempotency.
-update public.records r
-   set data = coalesce((
-     select jsonb_object_agg(e.key, e.value)
-       from jsonb_each(r.data) e
-      where e.key !~* '(mrn|patient|national|iqama|file_no|file_num|hosp_id|medical_record)'
-   ), '{}'::jsonb)
- where r.data is not null
-   and jsonb_typeof(r.data) = 'object'
-   and exists (
-     select 1
-       from jsonb_object_keys(r.data) k
-      where k ~* '(mrn|patient|national|iqama|file_no|file_num|hosp_id|medical_record)'
-   );
-
-alter table if exists public.fellow_consult drop column if exists mrn3;
-alter table if exists public.fellow_report drop column if exists mrn;
-
-delete from public.config
- where key in ('activePages', 'activePagesMine', 'activePagesSplit', 'pagesSplit');
-
-do $check$
+do $phase1$
 declare
   leftover int;
   kept int;
 begin
   select count(*) into leftover
-    from public.records r,
-         lateral jsonb_object_keys(r.data) k
-   where k ~* '(mrn|patient|national|iqama|file_no|file_num|hosp_id|medical_record)';
+    from public.records r
+   where r.data::text ~* '"(mrn|mrn3|patient|patient_id|national_id|iqama|file_no|file_num|hosp_id|medical_record)"';
   if leftover <> 0 then
-    raise exception 'identifier keys remain: %', leftover;
+    raise exception 'identifier keys remain after phase 1: %', leftover;
   end if;
 
   select count(*) into kept
     from public.records
-   where id = 'syn-case-1'
+   where id = '11111111-1111-4111-8111-111111111101'
      and data ->> 'initials' = 'A.B.'
-     and data ->> 'clinic' = 'demo';
+     and data ->> 'clinic' = 'demo'
+     and data -> 'nested' ->> 'keep' = 'yes'
+     and data -> 'items' -> 0 ->> 'ward' = '7B';
   if kept <> 1 then
-    raise exception 'non-identifier case fields were not kept';
+    raise exception 'non-identifier nested fields were not kept';
   end if;
 
+  if exists (
+    select 1 from pg_constraint
+     where conname in ('fellow_consult_mrn3', 'fellow_report_mrn')
+  ) then
+    raise exception 'identifier check constraints are still present after phase 1';
+  end if;
+
+  -- New client writes omit the identifier columns. Empty defaults must succeed.
+  insert into public.fellow_consult (id, member_id, case_date, initials, team, notes) values
+    ('22222222-2222-4222-8222-222222222203', 'm-syn-1', '2027-01-06', 'G.H.', 'primary', 'phase1');
+  insert into public.fellow_report (id, member_id, case_date, notes) values
+    ('22222222-2222-4222-8222-222222222204', 'm-syn-1', '2027-01-07', 'phase1');
+
+  if exists (
+    select 1 from public.config
+     where key in ('activePages', 'activePagesMine', 'activePagesSplit', 'pagesSplit')
+  ) then
+    raise exception 'removed config keys are still present after phase 1';
+  end if;
+end
+$phase1$;
+
+\i database/remove-mrn-phase2-drop.sql
+\i database/remove-mrn-phase2-drop.sql
+
+do $phase2$
+begin
   if exists (
     select 1 from information_schema.columns
      where table_schema = 'public' and table_name = 'fellow_consult' and column_name = 'mrn3'
   ) then
-    raise exception 'fellow_consult.mrn3 is still present';
+    raise exception 'fellow_consult.mrn3 is still present after phase 2';
   end if;
 
   if exists (
     select 1 from information_schema.columns
      where table_schema = 'public' and table_name = 'fellow_report' and column_name = 'mrn'
   ) then
-    raise exception 'fellow_report.mrn is still present';
-  end if;
-
-  if exists (
-    select 1 from public.config
-     where key in ('activePages', 'activePagesMine', 'activePagesSplit', 'pagesSplit')
-  ) then
-    raise exception 'removed config keys are still present';
-  end if;
-
-  if not exists (select 1 from public.config where key = 'settings') then
-    raise exception 'kept config key settings was removed';
+    raise exception 'fellow_report.mrn is still present after phase 2';
   end if;
 end
-$check$;
-
-rollback;
+$phase2$;

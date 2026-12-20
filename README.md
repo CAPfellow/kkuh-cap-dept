@@ -41,13 +41,19 @@ Patient record numbers are not collected or shown. Cases, consultations, and fel
 
 `database/dept/schema.sql` is the department schema. It has no AI tables or functions. The presentations storage bucket is included. Reminder **jobs are not scheduled** in this file. Delivery is the `reminder-mail` edge function, wired by `database/reminder-gmail-smtp.sql`. The Settings panel can still read `reminder_sent` once that table exists.
 
-`database/remove-mrn-and-cleanup.sql` strips patient identifier keys from `records.data`, drops `fellow_consult.mrn3` and `fellow_report.mrn`, and deletes leftover Active pages config rows. It has not been applied to production. The rollback restores the two columns only. Stripped JSON values are not recoverable.
+Identifier cleanup is two migrations, and neither has been applied to production. Run them in this order:
+
+1. `database/remove-mrn-phase1-prep.sql` **before** this site is deployed. It drops the CHECK constraints on `fellow_consult.mrn3` and `fellow_report.mrn` so an empty default is valid for both the old and new clients, strips identifier keys from `records.data` including nested objects, and deletes leftover Active pages config rows.
+2. Merge and deploy this site.
+3. `database/remove-mrn-phase2-drop.sql` **after** the deploy. It drops `fellow_consult.mrn3` and `fellow_report.mrn`.
+
+Do not drop those columns before the new site is live, and do not deploy the new site before Phase 1. The rollback restores the two columns and their CHECK constraints. Stripped JSON values are not recoverable.
 
 ### Day 5 copy
 
 Copy these. Do **not** copy `auth.users` or `profiles` (people register again).
 
-**Also copy `records` of type `cl`, and copy `config.clCountAdjust`.** Monthly CL Counts has its own **Add a CL case** button. That button writes a `records` row with `type` `cl`, and the page also reads hand adjustments from `config.clCountAdjust`. Both belong in the Day 5 copy. Without the `cl` rows the page can only show those adjustments and zeros for everything else.
+**Also copy `records` of type `cl`, and copy `config.clCountAdjust`.** The admin **Add a CL case** button writes a `records` row with `type` `cl`. Everyone else sees the month totals from the aggregate count. The page also reads hand adjustments from `config.clCountAdjust`. Both belong in the Day 5 copy. Without the `cl` rows the page can only show those adjustments and zeros for everything else.
 
 **Also copy the config key `groupTherapy`.** Clinic Schedule stores every group therapy hold in that one value. There is no group therapy table to copy.
 
@@ -55,7 +61,7 @@ Copy these. Do **not** copy `auth.users` or `profiles` (people register again).
 |---|---|
 | `members` | Department list |
 | `config` keys `settings`, `clinics`, `fixed`, `rosters`, `orders`, `access`, `clcover`, `fellowTrack`, `reminders`, `email`, `clCountAdjust`, `groupTherapy` | `clCountAdjust` is required (Monthly CL Counts). `groupTherapy` is required (Clinic Schedule holds). Group therapy has no table of its own; the rows are this config value. Do not copy Active pages keys. |
-| `records` where `type` is `case`, `consult`, `clinicnew`, `leave`, `topic`, or `cl` | Include `cl` (Add a CL case). Do not copy `report`, `excuse`, or `cosign`. After the cleanup migration, identifier keys are gone from `data`. |
+| `records` where `type` is `case`, `consult`, `clinicnew`, `leave`, `topic`, or `cl` | Include `cl` (Monthly CL Counts). Do not copy `report`, `excuse`, or `cosign`. After Phase 1, identifier keys are gone from `data`. |
 | `oncall`, `periods`, `presentations`, `pres_swap_log`, `clinic_edits` | Schedule and Monday activities |
 | `fellow_leave`, `fellow_consult`, `fellow_report` | Fellow tracking |
 | `training_services`, `training_service_providers`, `provider_sessions`, `resident_service_visits` | Service visit |

@@ -2,12 +2,6 @@
 -- Fresh project only. Apply this file only to a new department database.
 -- TODO: project ref odlrbcsfmqzzjtmcjvia. Apply this file only with the owner's approval.
 --
--- Derived from database/schema.sql, then the kept objects in:
---   database/2026-10-10-email-notifications.sql  (email helpers, period_on, clinic_residents, clinic_next)
---   database/2026-12-06-case-to-clinic-new.sql
---   database/2026-12-05-schedule-send.sql
---   database/2026-12-20-clinic-edits.sql         (clinics_on, schedule_send_preview, digest_html)
---   database/2026-12-09-service-visits-send.sql
 -- No AI tables or functions. No question-bank, OSCE, SOE, Slack, family, referral,
 -- refill, files, or medical-report tables.
 --
@@ -73,39 +67,23 @@ create table if not exists public.profiles (
   user_id          uuid primary key references auth.users(id) on delete cascade,
   email            text,
   role             text not null default 'pending'
-                   check (role in ('pending','viewer','resident','admin','fellow','consultant','rotresident','rotfellow','allied','cliniccoord','rescoord','nurse','chief','trainee')),
+                   check (role in ('pending','viewer','resident','admin','fellow','consultant','rotresident','rotfellow','cliniccoord','rescoord','chief')),
   member_id        text references public.members(id) on delete set null,
   requested_member text references public.members(id) on delete set null,
-  slack_user_id    text,
-  slack_name       text,
-  slack_email      text,
-  slack_status     text,
-  slack_nonce      text,
-  slack_nonce_at   timestamptz,
   created_at       timestamptz not null default now()
 );
 
 alter table public.profiles drop constraint if exists profiles_role_check;
 
 alter table public.profiles add constraint profiles_role_check
-  check (role in ('pending','viewer','resident','admin','fellow','consultant','rotresident','rotfellow','allied','cliniccoord','rescoord','nurse','chief','trainee'));
+  check (role in ('pending','viewer','resident','admin','fellow','consultant','rotresident','rotfellow','cliniccoord','rescoord','chief'));
 
-alter table public.profiles add column if not exists slack_user_id text;
 
-alter table public.profiles add column if not exists slack_name text;
 
-alter table public.profiles add column if not exists slack_email text;
 
-alter table public.profiles add column if not exists slack_status text;
 
-alter table public.profiles add column if not exists slack_nonce text;
 
-alter table public.profiles add column if not exists slack_nonce_at timestamptz;
 
-alter table public.profiles drop constraint if exists profiles_slack_status_check;
-
-alter table public.profiles add constraint profiles_slack_status_check
-  check (slack_status is null or slack_status in ('pending','connected','rejected'));
 
 -- extra pages and closed pages for one account. Empty means the role's usual list.
 alter table public.profiles add column if not exists access_add text[];
@@ -126,7 +104,6 @@ alter table public.profiles alter column access_remove set not null;
 
 alter table public.profiles add column if not exists locked boolean not null default false;
 
-alter table public.profiles add column if not exists has_mcq_access boolean not null default false;
 
 alter table public.profiles add column if not exists requested_as text;
 
@@ -195,7 +172,7 @@ create index if not exists presentations_date_idx on public.presentations (date)
 
 create table if not exists public.records (
   id            uuid primary key default gen_random_uuid(),
-  type          text not null check (type in ('case','cl','cosign','consult','report','clinicnew','leave','excuse','topic')),
+  type          text not null check (type in ('case','cl','consult','clinicnew','leave','topic')),
   member_id     text references public.members(id) on delete set null,
   data          jsonb not null default '{}'::jsonb,
   status        text not null default 'pending' check (status in ('pending','approved','rejected')),
@@ -206,11 +183,11 @@ create table if not exists public.records (
   decision_note text
 );
 
--- widen the list of record types on databases created before 'cl' and 'cosign' existed
+-- widen the list of record types on databases created before 'cl' existed
 alter table public.records drop constraint if exists records_type_check;
 
 alter table public.records add constraint records_type_check
-  check (type in ('case','cl','cosign','consult','report','clinicnew','leave','excuse','topic'));
+  check (type in ('case','cl','consult','clinicnew','leave','topic'));
 
 
 create index if not exists records_type_idx on public.records (type);
@@ -230,16 +207,14 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 
--- A locked, pending, or trainee account has no member for access checks.
--- Otherwise a lock or a demotion would still match patient lists and refill routing.
+-- A locked or pending account has no member for access checks.
 create or replace function public.app_member() returns text
 language sql stable security definer set search_path = public as $$
   select p.member_id
     from public.profiles p
    where p.user_id = auth.uid()
      and not coalesce(p.locked, false)
-     and p.role <> 'pending'
-     and p.role <> 'trainee';
+     and p.role <> 'pending';
 $$;
 
 
@@ -258,7 +233,7 @@ language sql stable security definer set search_path = public as $$
   select coalesce((
     select role from public.profiles
      where user_id = auth.uid() and not coalesce(locked, false)
-  ), 'pending') not in ('pending', 'trainee');
+  ), 'pending') <> 'pending';
 $$;
 
 
@@ -294,7 +269,6 @@ returns table (id text, name text, grp text, level text)
 language sql stable security definer set search_path = public as $$
   select m.id, m.name, m.grp, m.level from public.members m
   where auth.uid() is not null
-    and public.app_role() <> 'trainee'
   order by m.grp, m.sort, m.name;
 $$;
 
@@ -303,18 +277,12 @@ create or replace function public.request_member(p_member text) returns void
 language plpgsql security definer set search_path = public as $$
 begin
   if auth.uid() is null then raise exception 'Sign in first.'; end if;
-  if p_member = 'trainee' then
-    update public.profiles
-       set requested_member = null, requested_as = 'trainee'
-     where user_id = auth.uid();
-  else
-    if p_member is not null and p_member <> '' and not exists (select 1 from public.members where id = p_member) then
-      raise exception 'Choose a department name or Trainee.';
-    end if;
-    update public.profiles
-       set requested_member = nullif(p_member, ''), requested_as = null
-     where user_id = auth.uid();
+  if p_member is not null and p_member <> '' and not exists (select 1 from public.members where id = p_member) then
+    raise exception 'Choose a department name.';
   end if;
+  update public.profiles
+     set requested_member = nullif(p_member, ''), requested_as = null
+   where user_id = auth.uid();
 end $$;
 
 
@@ -326,7 +294,7 @@ begin
   if public.app_role() <> 'admin' then
     raise exception 'Only the admin can change accounts.' using errcode = '42501';
   end if;
-  if p_role not in ('pending','viewer','resident','admin','fellow','consultant','rotresident','rotfellow','allied','cliniccoord','rescoord','nurse','chief','trainee') then
+  if p_role not in ('pending','viewer','resident','admin','fellow','consultant','rotresident','rotfellow','cliniccoord','rescoord','chief') then
     raise exception 'Unknown role %', p_role;
   end if;
   if p_user = auth.uid() and p_role <> 'admin'
@@ -337,23 +305,12 @@ begin
   if old_role is null then
     raise exception 'That account no longer exists.';
   end if;
-  if p_role = 'trainee' then
-    update public.profiles
-       set role = 'trainee',
-           member_id = null,
-           access_add = case when old_role is distinct from 'trainee' then '{}' else access_add end,
-           access_remove = case when old_role is distinct from 'trainee' then '{}' else access_remove end,
-           has_mcq_access = case when old_role is distinct from 'trainee' then true else has_mcq_access end
-     where user_id = p_user;
-  else
-    update public.profiles
-       set role = p_role,
-           member_id = nullif(p_member, ''),
-           access_add = case when old_role is distinct from p_role then '{}' else access_add end,
-           access_remove = case when old_role is distinct from p_role then '{}' else access_remove end,
-           has_mcq_access = case when old_role = 'trainee' then false else has_mcq_access end
-     where user_id = p_user;
-  end if;
+  update public.profiles
+     set role = p_role,
+         member_id = nullif(p_member, ''),
+         access_add = case when old_role is distinct from p_role then '{}' else access_add end,
+         access_remove = case when old_role is distinct from p_role then '{}' else access_remove end
+   where user_id = p_user;
 end $$;
 
 
@@ -477,7 +434,6 @@ language sql stable security definer set search_path = public as $$
     -- Service visits is never a role default. The Access button grants it
     -- to one account. A saved config.access list cannot open it for a role.
     when p_page = 'svc' then false
-    when p_role = 'trainee' then p_page = any (array['osce','results','mcq'])
     when p_page = 'home' then true
     when exists (select 1 from public.config c where c.key = 'access' and jsonb_exists(c.value, p_role)) then
       (
@@ -488,42 +444,19 @@ language sql stable security definer set search_path = public as $$
         )
         and (
           p_role = 'admin'
-          or p_page <> all (array['approvals','mail','accounts','settings','mylog','mytask','resources'])
+          or p_page <> all (array['approvals','accounts','settings'])
         )
         and (p_page <> 'mine' or (p_role = 'resident' and coalesce(p_member, '') <> ''))
-        and (p_page <> 'queries' or p_role = 'admin' or coalesce(p_member, '') <> '')
-        and (
-          p_page <> 'panel'
-          or p_role in ('admin', 'consultant', 'cliniccoord')
-          or (p_role in ('fellow', 'resident') and coalesce(p_member, '') <> '')
-        )
       )
-      or (p_page = 'refill' and p_role = 'fellow' and exists (
-            select 1 from public.members m
-             where m.id = p_member and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-          ))
-    when p_role in ('rotresident', 'rotfellow') then p_page = any (array['schedule','pres','files','places','slack','queries'])
-    when p_role = 'allied' then p_page = any (array['schedule','pres','files','inref','waits','queries','places','slack'])
-    when p_role = 'cliniccoord' then p_page = any (array['schedule','oncall','cl','files','inref','intake','waits','queries','panel','places','slack','refill'])
-    when p_role = 'rescoord' then p_page = any (array['schedule','pres','oncall','leave','files','queries','places','slack'])
-    when p_role = 'nurse' then p_page = any (array['schedule','nurse','refill'])
+    when p_role in ('rotresident', 'rotfellow') then p_page = any (array['schedule','pres'])
+    when p_role = 'cliniccoord' then p_page = any (array['schedule','oncall','clcounts'])
+    when p_role = 'rescoord' then p_page = any (array['schedule','pres','oncall','leave'])
     when p_role = 'chief' then p_page = any (array['schedule','pres'])
     when p_role in ('viewer', 'resident', 'admin', 'fellow', 'consultant') then
-      p_page = any (array['schedule','pres','oncall','leave','excuse','cases','cl','clinicnew','consults','reports','cosign','inref','waits','files','places','slack','people','rosters'])
-      or (p_page = 'intake' and p_role in ('admin', 'consultant'))
-      or (p_page = 'panel' and (
-            p_role in ('admin', 'consultant')
-            or (p_role in ('fellow', 'resident') and coalesce(p_member, '') <> '')
-          ))
-      or (p_page = 'queries' and (p_role = 'admin' or coalesce(p_member, '') <> ''))
+      p_page = any (array['schedule','pres','oncall','leave','cases','clcounts','clinicnew','consults','people','rosters'])
       or (p_page = 'mine' and p_role = 'resident' and coalesce(p_member, '') <> '')
-      or (p_page = any (array['approvals','mail','accounts','settings','mylog','mytask','resources','slots']) and p_role = 'admin')
-      or (p_page = 'refill' and p_role in ('admin', 'consultant'))
-      or (p_page = 'nurse' and p_role = 'admin')
-      or (p_page = 'refill' and p_role = 'fellow' and exists (
-            select 1 from public.members m
-             where m.id = p_member and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-          ))
+      or (p_page = any (array['approvals','accounts','settings']) and p_role = 'admin')
+      or (p_page = any (array['fellow','fellowleave','fellowconsult','fellowreport','fellowscreen']) and p_role = 'admin')
     else false
   end;
 $$;
@@ -535,11 +468,8 @@ language sql immutable as $$
     when 'case' then 'cases'
     when 'cl' then 'cl'
     when 'consult' then 'consults'
-    when 'report' then 'reports'
     when 'clinicnew' then 'clinicnew'
     when 'leave' then 'leave'
-    when 'excuse' then 'excuse'
-    when 'cosign' then 'cosign'
     when 'topic' then 'pres'
     else ''
   end;
@@ -547,64 +477,39 @@ $$;
 
 
 -- The signed-in account's pages: the role's list, plus access_add, minus access_remove.
--- plpgsql: the trainee branch used to read osce_examinees. Those pages are not
--- in this schema, so OSCE and results stay closed without that table.
 create or replace function public.app_page(p_page text) returns boolean
 language plpgsql stable security definer set search_path = public as $$
 declare
   ok boolean;
 begin
-  select case
-    when exists (
-      select 1 from public.profiles p
-       where p.user_id = auth.uid()
-         and p.role = 'trainee'
-         and not coalesce(p.locked, false)
-    ) then
-      case
-        when p_page in ('osce', 'results') then false
-        when p_page = 'mcq' then exists (
-          select 1 from public.profiles p
-           where p.user_id = auth.uid()
-             and p.role = 'trainee'
-             and p.has_mcq_access
-             and not coalesce(p.locked, false)
-        )
-        else false
-      end
-    else exists (
-      select 1 from public.profiles p
-       where p.user_id = auth.uid()
-         and p.role <> 'pending'
-         and not coalesce(p.locked, false)
-         and not (p_page = any (coalesce(p.access_remove, '{}')))
-         and (
-           p_page = 'home'
-           or p_page = any (coalesce(p.access_add, '{}'))
-           or (
-             p.role <> 'admin'
-             and p_page <> all (array['approvals','mail','accounts','settings','mylog','mytask','resources','svc'])
-             and exists (
-               select 1 from public.members m
-                where m.id = p.member_id
-                  and m.pages is not null
-                  and p_page = any (m.pages)
-             )
+  select exists (
+    select 1 from public.profiles p
+     where p.user_id = auth.uid()
+       and p.role <> 'pending'
+       and not coalesce(p.locked, false)
+       and not (p_page = any (coalesce(p.access_remove, '{}')))
+       and (
+         p_page = 'home'
+         or p_page = any (coalesce(p.access_add, '{}'))
+         or (
+           p.role <> 'admin'
+           and p_page <> all (array['approvals','accounts','settings','svc'])
+           and exists (
+             select 1 from public.members m
+              where m.id = p.member_id
+                and m.pages is not null
+                and p_page = any (m.pages)
            )
-           or (
-             not exists (
-               select 1 from public.members m
-                where m.id = p.member_id and m.pages is not null and p.role <> 'admin'
-             )
-             and public.app_role_has_page(p.role, p.member_id, p_page)
-           )
-           or (p_page = 'refill' and exists (
-                 select 1 from public.members m
-                  where m.id = p.member_id and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-               ))
          )
-    )
-  end
+         or (
+           not exists (
+             select 1 from public.members m
+              where m.id = p.member_id and m.pages is not null and p.role <> 'admin'
+           )
+           and public.app_role_has_page(p.role, p.member_id, p_page)
+         )
+       )
+  )
   into ok;
   return coalesce(ok, false);
 end $$;
@@ -620,7 +525,6 @@ language sql stable security definer set search_path = public as $$
      where p.user_id = auth.uid()
        and not coalesce(p.locked, false)
        and p.role <> 'pending'
-       and p.role <> 'trainee'
        and p_page = any (coalesce(p.access_add, '{}'))
        and not (p_page = any (coalesce(p.access_remove, '{}')))
   );
@@ -632,11 +536,8 @@ $$;
 -- for one account. Writes stay with the admin. app_page('svc') stays false
 -- until that tick is saved, including for the admin.
 -- A role default and a saved members.pages list do not grant it.
--- The three books are stored as mcq. A missing role is not treated as admin.
 -- A saved members.pages list is the baseline, the same way app_page uses it.
 -- The role default is the baseline only when that list is null.
--- Refill for the Alameera member is a real grant, so closing it writes a removal.
--- The admin's question bank is the exam gate, so a tick for the admin is refused.
 create or replace function public.admin_set_access(p_user uuid, p_page text, p_open boolean) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -644,17 +545,15 @@ declare
   add text[];
   rem text[];
   page text := p_page;
-  alameera boolean := false;
   personal boolean := false;
   held boolean := false;
   known text[] := array[
-    'schedule','pres','oncall','leave','excuse','cases','cl','clinicnew','consults','reports','cosign',
-    'panel','inref','intake','waits','queries','files','places','slack','people','rosters','mine',
-    'nurse','refill','slots','svc','approvals','mail','accounts','settings','mylog','mytask','resources','mcq'
+    'schedule','pres','oncall','leave','cases','clcounts','clinicnew','consults',
+    'people','rosters','mine','svc','approvals','accounts','settings',
+    'fellow','fellowleave','fellowconsult','fellowreport','fellowscreen'
   ];
   mpages text[];
 begin
-  if page in ('book-red', 'book-dsm', 'book-dulcan') then page := 'mcq'; end if;
   if coalesce(public.app_role(), '') is distinct from 'admin' then
     raise exception 'Only the admin can change access.' using errcode = '42501';
   end if;
@@ -667,18 +566,12 @@ begin
   select * into p from public.profiles where user_id = p_user for update;
   if not found then raise exception 'That account no longer exists.'; end if;
   if p.role = 'pending' then raise exception 'Give this account a role first.'; end if;
-  if p.role = 'trainee' then
-    raise exception 'A trainee keeps the OSCE and question-bank switches. Change those on the Trainee page.';
-  end if;
-  if page = 'mcq' and p.role = 'admin' then
-    raise exception 'The admin keeps the question bank. This does not change who can read the questions.';
-  end if;
   if p_user = auth.uid() and page = 'accounts' and not coalesce(p_open, false) then
     raise exception 'Accounts stays open on your own account, so you can change this again.';
   end if;
   if coalesce(p_open, false) and p.role <> 'admin'
-     and page = any (array['approvals','mail','accounts','settings','mylog','mytask','resources']) then
-    raise exception 'Approvals, Send a message, Accounts, Settings, My cases, My tasks and Family resources stay with the admin role.';
+     and page = any (array['approvals','accounts','settings']) then
+    raise exception 'Approvals, Accounts and Settings stay with the admin role.';
   end if;
   add := array_remove(coalesce(p.access_add, '{}'), page);
   rem := array_remove(coalesce(p.access_remove, '{}'), page);
@@ -690,21 +583,11 @@ begin
     personal := false;
   end if;
   personal := coalesce(personal, false);
-  if page = 'refill' then
-    select exists (
-      select 1 from public.members m
-       where m.id = p.member_id
-         and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-    ) into alameera;
-  end if;
   if personal
      and page = any (coalesce(mpages, '{}'))
-     and page <> all (array['approvals','mail','accounts','settings','mylog','mytask','resources','svc']) then
+     and page <> all (array['approvals','accounts','settings','svc']) then
     held := true;
   elsif not personal and public.app_role_has_page(p.role, p.member_id, page) then
-    held := true;
-  end if;
-  if page = 'refill' and alameera then
     held := true;
   end if;
   if coalesce(p_open, false) then
@@ -762,14 +645,16 @@ language sql stable security definer set search_path = public as $$
   select case p_key
     when 'settings' then public.app_page('home') or public.app_role() = 'admin'
     when 'access' then public.app_page('home') or public.app_role() = 'admin'
-    when 'clinics' then public.app_page_any(array['schedule','clinicnew','cases','excuse','leave','slots','nurse','refill','cl','inref','intake','reports','oncall','people'])
+    when 'clinics' then public.app_page_any(array['schedule','clinicnew','cases','leave','clcounts','oncall','people'])
     when 'fixed' then public.app_page_any(array['schedule'])
-    when 'rosters' then public.app_page_any(array['rosters','schedule','clinicnew','consults','oncall','cases','leave','reports'])
-    when 'orders' then public.app_page_any(array['consults','reports','clinicnew','oncall','rosters'])
-    when 'clcover' then public.app_page_any(array['cl','oncall'])
-    when 'slotPlan' then public.app_page_any(array['slots'])
-    when 'slack' then public.app_page_any(array['slack'])
+    when 'groupTherapy' then public.app_page_any(array['schedule'])
+    when 'rosters' then public.app_page_any(array['rosters','schedule','clinicnew','consults','oncall','cases','leave'])
+    when 'orders' then public.app_page_any(array['consults','clinicnew','oncall','rosters'])
+    when 'clcover' then public.app_page_any(array['clcounts','oncall'])
     when 'email' then public.app_role() = 'admin'
+    when 'fellowTrack' then public.app_page_any(array['fellow','fellowleave','fellowconsult','fellowreport','fellowscreen'])
+    when 'clCountAdjust' then public.app_role() = 'admin' or public.app_page('clcounts')
+    when 'reminders' then public.app_role() = 'admin'
     else public.app_role() = 'admin'
   end;
 $$;
@@ -820,9 +705,9 @@ drop policy if exists members_read on public.members;
 create policy members_read on public.members for select to authenticated
   using (
     (select public.app_page_any(array[
-      'schedule','pres','people','rosters','oncall','nurse','slack','refill','slots',
-      'leave','excuse','cases','cl','clinicnew','consults','reports','cosign',
-      'inref','intake','panel','queries','waits','files','mine','approvals','places'
+      'schedule','pres','people','rosters','oncall',
+      'leave','cases','clcounts','clinicnew','consults',
+      'mine','approvals','fellow','fellowleave','fellowconsult','fellowreport','fellowscreen','svc'
     ]))
     or (
       (select public.app_page('home'))
@@ -840,7 +725,7 @@ create policy config_read on public.config for select to authenticated
 drop policy if exists periods_read on public.periods;
 
 create policy periods_read on public.periods for select to authenticated
-  using ((select public.app_page_any(array['schedule','clinicnew','leave','excuse','cases','slots','nurse','refill','oncall','cl'])));
+  using ((select public.app_page_any(array['schedule','clinicnew','leave','cases','oncall','clcounts'])));
 
 
 drop policy if exists presentations_read on public.presentations;
@@ -920,10 +805,7 @@ grant execute on function public.leave_for_my_clinic(text, date, date) to authen
 -- records: a page that is closed returns no rows of that kind, including the
 -- person's own rows. My submissions does not keep a row whose type page is closed.
 -- An approved topic row needs a full clinical role and Monday activities.
--- Co-sign requests stay with the sender, the person asked, and the admin.
 -- Pending leave is also readable by the consultant of a clinic that resident works in.
--- Clinic and resident coordinators may open the CL page for monthly counts only.
--- They never receive a CL brief row (referral, diagnosis, medication, or plan).
 drop policy if exists records_read on public.records;
 
 create policy records_read on public.records for select to authenticated using (
@@ -932,12 +814,6 @@ create policy records_read on public.records for select to authenticated using (
     submitted_by = auth.uid()
     and public.app_page(public.record_page(type))
     and not (type = 'cl' and public.app_role() in ('cliniccoord', 'rescoord'))
-  )
-  or (
-    type = 'cosign'
-    and public.app_page('cosign')
-    and nullif(public.app_member(), '') is not null
-    and data->>'toId' = public.app_member()
   )
   or (
     case
@@ -952,7 +828,6 @@ create policy records_read on public.records for select to authenticated using (
   )
   or (
     status = 'approved'
-    and type <> 'cosign'
     and type <> 'topic'
     and not (type = 'cl' and public.app_role() in ('cliniccoord', 'rescoord'))
     and public.app_page(public.record_page(type))
@@ -967,7 +842,7 @@ create or replace function public.cl_new_counts()
 returns table (ym text, n bigint)
 language plpgsql stable security definer set search_path = public as $$
 begin
-  if public.app_role() <> 'admin' and not public.app_page('cl') then
+  if public.app_role() <> 'admin' and not public.app_page('clcounts') then
     return;
   end if;
   return query
@@ -1006,7 +881,7 @@ create or replace function private.cl_round_counts()
 returns table (ym text, admission bigint, consultation bigint, unspecified bigint)
 language plpgsql stable security definer set search_path = '' as $$
 begin
-  if public.app_role() <> 'admin' and not public.app_page('cl') then
+  if public.app_role() <> 'admin' and not public.app_page('clcounts') then
     return;
   end if;
   return query
@@ -1043,18 +918,7 @@ create policy records_insert on public.records for insert to authenticated with 
   public.app_role() = 'admin'
   or (public.app_role() = 'resident' and status = 'pending'
       and submitted_by = auth.uid() and member_id = public.app_member()
-      and public.app_page(public.record_page(type))
-      and (
-        type is distinct from 'cosign'
-        or (
-          coalesce(data ->> 'toId', '') <> ''
-          and coalesce(data ->> 'toId', '') is distinct from coalesce(member_id, '')
-          and exists (
-            select 1 from public.members m
-             where m.id = data ->> 'toId' and m.grp in ('consultant', 'fellow')
-          )
-        )
-      ))
+      and public.app_page(public.record_page(type)))
 );
 
 drop policy if exists records_update on public.records;
@@ -1193,16 +1057,12 @@ drop policy if exists report_files_insert on storage.objects;
 drop policy if exists report_files_delete on storage.objects;
 
 
-drop trigger if exists slack_record on public.records;
 
 
-drop trigger if exists slack_oncall on public.oncall;
 
 
-drop trigger if exists slack_pres on public.presentations;
 
 
-drop trigger if exists slack_config on public.config;
 
 
 create or replace function public.member_is_consultant(p_id text) returns boolean
@@ -1222,7 +1082,6 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 
--- Same helper as database/2026-10-10-email-notifications.sql.
 -- Argument names stay p_id and d: clinics_on, clinic_residents and clinic_next call them.
 -- A missing member returns null. An empty rosters object means a resident is not active.
 -- A missing rosters row leaves residents active. Execute stays with the owner.
@@ -1338,7 +1197,6 @@ revoke all on function public.touch_updated_at() from public, anon, authenticate
 
 
 
--- Assigned tasks. Same statements as database/2026-11-07-assigned-task.sql.
 -- Assign a task to an existing account. Additive only.
 -- Does not alter admin_task, records, members, profiles, OSCE, grants on other tables, or RLS elsewhere.
 -- Safe to run again. Do not run a destructive reseed with this file.
@@ -1462,7 +1320,6 @@ create trigger assigned_task_guard
   for each row execute function public.assigned_task_guard();
 
 
--- Same helper as database/2026-10-10-email-notifications.sql. Assigned-task policies call it.
 create or replace function public.riyadh_today() returns date
 language sql stable as $$ select (now() at time zone 'Asia/Riyadh')::date; $$;
 
@@ -1541,16 +1398,13 @@ revoke all on public.assigned_task from public, anon, authenticated;
 grant select, insert, update, delete on public.assigned_task to authenticated;
 
 
--- Trainee roster. Same rules as database/2026-11-12-trainee-roster.sql.
 alter table public.profiles drop constraint if exists profiles_requested_as_check;
 
 alter table public.profiles add constraint profiles_requested_as_check
-  check (requested_as is null or requested_as = 'trainee');
+  check (requested_as is null);
 
 
 -- ---------------------------------------------------------------- service visits
--- R3 residents attend one session with each allied-health service. Same as database/2026-11-23-service-visits.sql;
--- starting rows are in database/2026-11-23-service-visits-seed.sql.
 -- The admin can read and change every row. Another account does not get a
 -- select policy: svc_view() is the only read, and it leaves out visit notes,
 -- session notes, and created_by. Insert, update and delete stay with the admin.
@@ -1824,10 +1678,10 @@ begin
       select jsonb_agg(jsonb_build_object(
         'key', c.clinic->>'key',
         'label', concat(
-          coalesce(nullif(m.short, ''), nullif(m.name, ''), '—'),
+          coalesce(nullif(m.short, ''), nullif(m.name, ''), '-'),
           case when coalesce(c.clinic->>'label', '') <> ''
             then ' (' || (c.clinic->>'label') || ')' else '' end,
-          ' · ', coalesce(c.clinic->>'day', ''), ' ', coalesce(c.clinic->>'half', '')
+          ' | ', coalesce(c.clinic->>'day', ''), ' ', coalesce(c.clinic->>'half', '')
         )
       ) order by c.clinic->>'key')
       from public.config cfg
@@ -1889,40 +1743,7 @@ create trigger config_strip_role_svc
   for each row execute function public.config_strip_role_svc();
 
 
--- ============================================================ SOE self-training
--- Same objects as database/2026-11-23-soe-self-training.sql.
--- SOE Self-Training. New objects only.
--- Does not change any existing table, column, or row-level security policy.
--- Safe to run again. Do not run this until it has been reviewed.
---
--- app_settings holds soe_allow_osce_examinees (default false).
--- The admin writes it. Any signed-in account may read it, so the page can hide itself.
--- user_has_soe_access() is true for the admin, or when that flag is on and the
--- account already has OSCE access.
--- soe_attempts stores one finished run: the examinee, the station id from the
--- JSON file, and each question's Pass/Fail plus the seconds on the stopwatch.
-
-
-
-
-
--- NOT APPLIED. Same objects as database/2026-11-30-perplexity-work.sql.
--- The owner runs that file in the Supabase SQL Editor. An agent must not apply it.
-
--- NOT APPLIED. Perplexity work: two gated question-bank versions and saved marks.
--- Run in the Supabase SQL Editor after database/2026-11-29-true-page-lock.sql.
--- Then run the seed files (see the pull request). One transaction.
--- Does not change any existing table, policy or function. Does not send mail.
-
-
-set local lock_timeout = '3s';
-
-
-
-
-
 -- ============================================================ leave on the schedule and reminder emails
--- Same objects as database/2026-11-30-leave-and-reminders.sql.
 -- Depends on email_cfg, email_wrap, h, pretty_date, and reminder_send_gmail.
 -- reminder_deliver does not call email_send (Resend). Schedule mail still does.
 -- Does not change cap-monday-mail or send_monday_mail.
@@ -2387,7 +2208,7 @@ begin
     select vis.provider_id,
            string_agg(
              '<li>' || public.h(vis.resident_name)
-             || ' — ' || public.h(public.pretty_date(vis.visit_date))
+             || ' - ' || public.h(public.pretty_date(vis.visit_date))
              || ', ' || case vis.half when 'AM' then 'morning' when 'PM' then 'afternoon' else public.h(vis.half) end
              || ', ' || public.h(public.reminder_clinic_label(vis.excused_clinic))
              || '</li>',
@@ -2403,7 +2224,7 @@ begin
          v_start,
          pe.email,
          pe.name,
-         ('Service visits next week · ' || to_char(v_start, 'DD Mon') || ' – ' || to_char(v_end, 'DD Mon YYYY'))::text,
+         ('Service visits next week | ' || to_char(v_start, 'DD Mon') || ' - ' || to_char(v_end, 'DD Mon YYYY'))::text,
          (
            '<p style="margin:0 0 14px;font-size:15px">Hello '
            || public.h(coalesce(nullif(btrim(pe.name), ''), 'there'))
@@ -2453,7 +2274,7 @@ begin
          pr.date,
          pe.email,
          pe.name,
-         ('Presentation in ' || case when pr.date = v_today + 30 then '30' else '14' end || ' days · ' || m.name)::text,
+         ('Presentation in ' || case when pr.date = v_today + 30 then '30' else '14' end || ' days | ' || m.name)::text,
          (
            '<p style="margin:0 0 14px;font-size:15px">Hello '
            || public.h(coalesce(nullif(btrim(pe.name), ''), 'there'))
@@ -2839,7 +2660,6 @@ language sql stable security definer set search_path = public as $$
     -- Service visits is never a role default. The Access button grants it
     -- to one account. A saved config.access list cannot open it for a role.
     when p_page = 'svc' then false
-    when p_role = 'trainee' then p_page = any (array['osce','results','mcq'])
     when p_page = 'home' then true
     when exists (select 1 from public.config c where c.key = 'access' and jsonb_exists(c.value, p_role)) then
       (
@@ -2850,42 +2670,18 @@ language sql stable security definer set search_path = public as $$
         )
         and (
           p_role = 'admin'
-          or p_page <> all (array['approvals','mail','accounts','settings','mylog','mytask','resources'])
+          or p_page <> all (array['approvals','accounts','settings'])
         )
         and (p_page <> 'mine' or (p_role = 'resident' and coalesce(p_member, '') <> ''))
-        and (p_page <> 'queries' or p_role = 'admin' or coalesce(p_member, '') <> '')
-        and (
-          p_page <> 'panel'
-          or p_role in ('admin', 'consultant', 'cliniccoord')
-          or (p_role in ('fellow', 'resident') and coalesce(p_member, '') <> '')
-        )
       )
-      or (p_page = 'refill' and p_role = 'fellow' and exists (
-            select 1 from public.members m
-             where m.id = p_member and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-          ))
-    when p_role in ('rotresident', 'rotfellow') then p_page = any (array['schedule','pres','files','places','slack','queries'])
-    when p_role = 'allied' then p_page = any (array['schedule','pres','files','inref','waits','queries','places','slack'])
-    when p_role = 'cliniccoord' then p_page = any (array['schedule','oncall','cl','files','inref','intake','waits','queries','panel','places','slack','refill'])
-    when p_role = 'rescoord' then p_page = any (array['schedule','pres','oncall','leave','files','queries','places','slack'])
-    when p_role = 'nurse' then p_page = any (array['schedule','nurse','refill'])
+    when p_role in ('rotresident', 'rotfellow') then p_page = any (array['schedule','pres'])
+    when p_role = 'cliniccoord' then p_page = any (array['schedule','oncall','clcounts'])
+    when p_role = 'rescoord' then p_page = any (array['schedule','pres','oncall','leave'])
     when p_role = 'chief' then p_page = any (array['schedule','pres'])
     when p_role in ('viewer', 'resident', 'admin', 'fellow', 'consultant') then
-      p_page = any (array['schedule','pres','oncall','leave','excuse','cases','cl','clinicnew','consults','reports','cosign','inref','waits','files','places','slack','people','rosters'])
-      or (p_page = 'intake' and p_role in ('admin', 'consultant'))
-      or (p_page = 'panel' and (
-            p_role in ('admin', 'consultant')
-            or (p_role in ('fellow', 'resident') and coalesce(p_member, '') <> '')
-          ))
-      or (p_page = 'queries' and (p_role = 'admin' or coalesce(p_member, '') <> ''))
+      p_page = any (array['schedule','pres','oncall','leave','cases','clcounts','clinicnew','consults','people','rosters'])
       or (p_page = 'mine' and p_role = 'resident' and coalesce(p_member, '') <> '')
-      or (p_page = any (array['approvals','mail','accounts','settings','mylog','mytask','resources','slots']) and p_role = 'admin')
-      or (p_page = 'refill' and p_role in ('admin', 'consultant'))
-      or (p_page = 'nurse' and p_role = 'admin')
-      or (p_page = 'refill' and p_role = 'fellow' and exists (
-            select 1 from public.members m
-             where m.id = p_member and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-          ))
+      or (p_page = any (array['approvals','accounts','settings']) and p_role = 'admin')
       or (p_page = any (array['fellow','fellowleave','fellowconsult','fellowreport','fellowscreen']) and p_role = 'admin')
     else false
   end;
@@ -2899,18 +2695,15 @@ declare
   add text[];
   rem text[];
   page text := p_page;
-  alameera boolean := false;
   personal boolean := false;
   held boolean := false;
   known text[] := array[
-    'schedule','pres','oncall','leave','excuse','cases','cl','clinicnew','consults','reports','cosign',
-    'panel','inref','intake','waits','queries','files','places','slack','people','rosters','mine',
-    'nurse','refill','slots','svc','approvals','mail','accounts','settings','mylog','mytask','resources','mcq',
+    'schedule','pres','oncall','leave','cases','clcounts','clinicnew','consults',
+    'people','rosters','mine','svc','approvals','accounts','settings',
     'fellow','fellowleave','fellowconsult','fellowreport','fellowscreen'
   ];
   mpages text[];
 begin
-  if page in ('book-red', 'book-dsm', 'book-dulcan') then page := 'mcq'; end if;
   if coalesce(public.app_role(), '') is distinct from 'admin' then
     raise exception 'Only the admin can change access.' using errcode = '42501';
   end if;
@@ -2923,18 +2716,12 @@ begin
   select * into p from public.profiles where user_id = p_user for update;
   if not found then raise exception 'That account no longer exists.'; end if;
   if p.role = 'pending' then raise exception 'Give this account a role first.'; end if;
-  if p.role = 'trainee' then
-    raise exception 'A trainee keeps the OSCE and question-bank switches. Change those on the Trainee page.';
-  end if;
-  if page = 'mcq' and p.role = 'admin' then
-    raise exception 'The admin keeps the question bank. This does not change who can read the questions.';
-  end if;
   if p_user = auth.uid() and page = 'accounts' and not coalesce(p_open, false) then
     raise exception 'Accounts stays open on your own account, so you can change this again.';
   end if;
   if coalesce(p_open, false) and p.role <> 'admin'
-     and page = any (array['approvals','mail','accounts','settings','mylog','mytask','resources']) then
-    raise exception 'Approvals, Send a message, Accounts, Settings, My cases, My tasks and Family resources stay with the admin role.';
+     and page = any (array['approvals','accounts','settings']) then
+    raise exception 'Approvals, Accounts and Settings stay with the admin role.';
   end if;
   add := array_remove(coalesce(p.access_add, '{}'), page);
   rem := array_remove(coalesce(p.access_remove, '{}'), page);
@@ -2946,21 +2733,11 @@ begin
     personal := false;
   end if;
   personal := coalesce(personal, false);
-  if page = 'refill' then
-    select exists (
-      select 1 from public.members m
-       where m.id = p.member_id
-         and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-    ) into alameera;
-  end if;
   if personal
      and page = any (coalesce(mpages, '{}'))
-     and page <> all (array['approvals','mail','accounts','settings','mylog','mytask','resources','svc']) then
+     and page <> all (array['approvals','accounts','settings','svc']) then
     held := true;
   elsif not personal and public.app_role_has_page(p.role, p.member_id, page) then
-    held := true;
-  end if;
-  if page = 'refill' and alameera then
     held := true;
   end if;
   if coalesce(p_open, false) then
@@ -2980,15 +2757,16 @@ language sql stable security definer set search_path = public as $$
   select case p_key
     when 'settings' then public.app_page('home') or public.app_role() = 'admin'
     when 'access' then public.app_page('home') or public.app_role() = 'admin'
-    when 'clinics' then public.app_page_any(array['schedule','clinicnew','cases','excuse','leave','slots','nurse','refill','cl','inref','intake','reports','oncall','people'])
+    when 'clinics' then public.app_page_any(array['schedule','clinicnew','cases','leave','clcounts','oncall','people'])
     when 'fixed' then public.app_page_any(array['schedule'])
-    when 'rosters' then public.app_page_any(array['rosters','schedule','clinicnew','consults','oncall','cases','leave','reports'])
-    when 'orders' then public.app_page_any(array['consults','reports','clinicnew','oncall','rosters'])
-    when 'clcover' then public.app_page_any(array['cl','oncall'])
-    when 'slotPlan' then public.app_page_any(array['slots'])
-    when 'slack' then public.app_page_any(array['slack'])
+    when 'groupTherapy' then public.app_page_any(array['schedule'])
+    when 'rosters' then public.app_page_any(array['rosters','schedule','clinicnew','consults','oncall','cases','leave'])
+    when 'orders' then public.app_page_any(array['consults','clinicnew','oncall','rosters'])
+    when 'clcover' then public.app_page_any(array['clcounts','oncall'])
     when 'email' then public.app_role() = 'admin'
     when 'fellowTrack' then public.app_page_any(array['fellow','fellowleave','fellowconsult','fellowreport','fellowscreen'])
+    when 'clCountAdjust' then public.app_role() = 'admin' or public.app_page('clcounts')
+    when 'reminders' then public.app_role() = 'admin'
     else public.app_role() = 'admin'
   end;
 $$;
@@ -3227,7 +3005,6 @@ comment on table public.fellow_report is 'Fellow medical-report cases. Not resid
 
 
 -- Monday activity swap (2026-12-01). The statements below match
--- database/2026-12-01-monday-activity-swap.sql, apart from slack_on_pres,
 -- which is replaced in place above. Safe to run again.
 
 create table if not exists public.pres_swap_log (
@@ -3453,178 +3230,39 @@ grant execute on function public.swap_monday_activities(text, text, text) to aut
 
 
 
--- Active pages (2026-12-01). Same statements as database/2026-12-01-active-pages.sql.
--- The definitions above stay so this file can be read from the top. The last definition wins.
-
--- Active pages. The owner runs this in the Supabase SQL Editor.
--- Safe to run again. One transaction. Does not send mail and does not
--- schedule or remove a job.
---
--- Unticking a page hides it for every account, including the admin.
--- Saved grants (access_add, access_remove, members.pages, and the role
--- default) are not changed. Ticking the page again restores the previous
--- access. Settings cannot be turned off.
---
--- Monday mail (send_monday_mail) and the reminder jobs
--- (send_allied_week_summary, send_supervisor_reminders, send_consultant_week_summary) are not in this
--- file. They keep sending when a page is off. phone_widget() is not
--- changed either.
---
--- Objects created:
---   function public.page_is_active(text)
---   function public.active_pages_guard()
---   trigger active_pages_guard on public.config
---   restrictive policy <table>_page_active on each page table
---     (family_resource uses select and delete policies, so the public
---     form can still send a suggestion)
--- Objects replaced (the rollback restores the previous body):
---   public.app_page(text)
---   public.config_key_open(text)
---   public.user_has_osce_access()
---   public.user_has_soe_access()
---   public.user_has_mcq_access()
---   public.presentation_visible(text)
---   public.library_can_read(text)
---   public.cl_new_counts()
---   private.cl_round_counts()
---   public.svc_view()
---   public.swap_monday_activities(text, text, text)
---   public.decide_inref(text, boolean, text)
---   public.decide_intake(text, boolean, text)
---   public.decide_panel(text, boolean, text)
---   public.cosign_decide(uuid, boolean, text)
---   public.admin_send_message(text, text, text[])
---   public.admin_set_profile(uuid, text, text)
---   public.admin_set_lock(uuid, boolean)
---   public.admin_set_trainee_access(uuid, boolean, boolean)
---   public.resources_confirm_save(text, text, text)  -- only when that table already exists
---
--- Config key activePages is { "off": ["schedule", ...] }.
--- A missing key means every page is on. Any signed-in account that is
--- not pending or locked can read it. Only the admin can write config.
--- The trigger drops "settings" from the off list.
-
-
-set local lock_timeout = '3s';
-
-set local statement_timeout = '180s';
-
-
-create or replace function public.page_is_active(p_page text) returns boolean
-language sql stable security definer set search_path = public as $$
-  select case
-    when p_page = 'settings' then true
-    when coalesce(p_page, '') = '' then true
-    else not exists (
-      select 1
-        from public.config c
-       where c.key = 'activePages'
-         and jsonb_typeof(c.value -> 'off') = 'array'
-         and (c.value -> 'off') ? p_page
-    )
-  end;
-$$;
-
-
-comment on function public.page_is_active(text) is
-  'active-pages-2026-12-01. True unless this page id is listed in config.activePages.off. Settings is always true.';
-
-
-revoke all on function public.page_is_active(text) from public, anon;
-
-grant execute on function public.page_is_active(text) to authenticated;
-
-
-create or replace function public.active_pages_guard() returns trigger
-language plpgsql set search_path = public, pg_temp as $$
-begin
-  if new.key is distinct from 'activePages' then
-    return new;
-  end if;
-  if jsonb_typeof(new.value) is distinct from 'object'
-     or jsonb_typeof(new.value -> 'off') is distinct from 'array' then
-    new.value := '{"off":[]}'::jsonb;
-    return new;
-  end if;
-  new.value := jsonb_build_object('off', coalesce((
-    select jsonb_agg(distinct item)
-      from jsonb_array_elements_text(new.value -> 'off') as u(item)
-     where item is distinct from 'settings'
-       and item <> ''
-  ), '[]'::jsonb));
-  return new;
-end $$;
-
-
-revoke all on function public.active_pages_guard() from public, anon, authenticated;
-
-
-drop trigger if exists active_pages_guard on public.config;
-
-create trigger active_pages_guard
-  before insert or update of value on public.config
-  for each row execute function public.active_pages_guard();
-
-
 create or replace function public.app_page(p_page text) returns boolean
 language plpgsql stable security definer set search_path = public as $$
 declare
   ok boolean;
 begin
-  if not public.page_is_active(p_page) then
-    return false;
-  end if;
-  select case
-    when exists (
-      select 1 from public.profiles p
-       where p.user_id = auth.uid()
-         and p.role = 'trainee'
-         and not coalesce(p.locked, false)
-    ) then
-      case
-        when p_page in ('osce', 'results') then false
-        when p_page = 'mcq' then exists (
-          select 1 from public.profiles p
-           where p.user_id = auth.uid()
-             and p.role = 'trainee'
-             and p.has_mcq_access
-             and not coalesce(p.locked, false)
-        )
-        else false
-      end
-    else exists (
-      select 1 from public.profiles p
-       where p.user_id = auth.uid()
-         and p.role <> 'pending'
-         and not coalesce(p.locked, false)
-         and not (p_page = any (coalesce(p.access_remove, '{}')))
-         and (
-           p_page = 'home'
-           or p_page = any (coalesce(p.access_add, '{}'))
-           or (
-             p.role <> 'admin'
-             and p_page <> all (array['approvals','mail','accounts','settings','mylog','mytask','resources','svc'])
-             and exists (
-               select 1 from public.members m
-                where m.id = p.member_id
-                  and m.pages is not null
-                  and p_page = any (m.pages)
-             )
+  select exists (
+    select 1 from public.profiles p
+     where p.user_id = auth.uid()
+       and p.role <> 'pending'
+       and not coalesce(p.locked, false)
+       and not (p_page = any (coalesce(p.access_remove, '{}')))
+       and (
+         p_page = 'home'
+         or p_page = any (coalesce(p.access_add, '{}'))
+         or (
+           p.role <> 'admin'
+           and p_page <> all (array['approvals','accounts','settings','svc'])
+           and exists (
+             select 1 from public.members m
+              where m.id = p.member_id
+                and m.pages is not null
+                and p_page = any (m.pages)
            )
-           or (
-             not exists (
-               select 1 from public.members m
-                where m.id = p.member_id and m.pages is not null and p.role <> 'admin'
-             )
-             and public.app_role_has_page(p.role, p.member_id, p_page)
-           )
-           or (p_page = 'refill' and exists (
-                 select 1 from public.members m
-                  where m.id = p.member_id and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-               ))
          )
-    )
-  end
+         or (
+           not exists (
+             select 1 from public.members m
+              where m.id = p.member_id and m.pages is not null and p.role <> 'admin'
+           )
+           and public.app_role_has_page(p.role, p.member_id, p_page)
+         )
+       )
+  )
   into ok;
   return coalesce(ok, false);
 end $$;
@@ -3635,17 +3273,16 @@ language sql stable security definer set search_path = public as $$
   select case p_key
     when 'settings' then public.app_page('home') or public.app_role() = 'admin'
     when 'access' then public.app_page('home') or public.app_role() = 'admin'
-    when 'clinics' then public.app_page_any(array['schedule','clinicnew','cases','excuse','leave','slots','nurse','refill','cl','inref','intake','reports','oncall','people'])
+    when 'clinics' then public.app_page_any(array['schedule','clinicnew','cases','leave','clcounts','oncall','people'])
     when 'fixed' then public.app_page_any(array['schedule'])
     when 'groupTherapy' then public.app_page_any(array['schedule'])
-    when 'rosters' then public.app_page_any(array['rosters','schedule','clinicnew','consults','oncall','cases','leave','reports'])
-    when 'orders' then public.app_page_any(array['consults','reports','clinicnew','oncall','rosters'])
-    when 'clcover' then public.app_page_any(array['cl','oncall'])
-    when 'slotPlan' then public.app_page_any(array['slots'])
-    when 'slack' then public.app_page_any(array['slack'])
+    when 'rosters' then public.app_page_any(array['rosters','schedule','clinicnew','consults','oncall','cases','leave'])
+    when 'orders' then public.app_page_any(array['consults','clinicnew','oncall','rosters'])
+    when 'clcover' then public.app_page_any(array['clcounts','oncall'])
     when 'email' then public.app_role() = 'admin'
     when 'fellowTrack' then public.app_page_any(array['fellow','fellowleave','fellowconsult','fellowreport','fellowscreen'])
-    when 'activePages' then public.app_role() <> 'pending'
+    when 'clCountAdjust' then public.app_role() = 'admin' or public.app_page('clcounts')
+    when 'reminders' then public.app_role() = 'admin'
     else public.app_role() = 'admin'
   end;
 $$;
@@ -3653,8 +3290,7 @@ $$;
 
 create or replace function public.presentation_visible(p_id text) returns boolean
 language sql stable security definer set search_path = public as $$
-  select public.page_is_active('pres')
-     and (public.app_role() = 'admin'
+  select public.app_role() = 'admin'
       or public.app_page('pres')
       or (
         public.app_page('mine')
@@ -3664,7 +3300,7 @@ language sql stable security definer set search_path = public as $$
              and r.submitted_by = auth.uid()
              and r.data->>'presId' = p_id
         )
-      ));
+      );
 $$;
 
 
@@ -3672,10 +3308,7 @@ create or replace function public.cl_new_counts()
 returns table (ym text, n bigint)
 language plpgsql stable security definer set search_path = public as $$
 begin
-  if not public.page_is_active('cl') then
-    return;
-  end if;
-  if public.app_role() <> 'admin' and not public.app_page('cl') then
+  if public.app_role() <> 'admin' and not public.app_page('clcounts') then
     return;
   end if;
   return query
@@ -3692,10 +3325,7 @@ create or replace function private.cl_round_counts()
 returns table (ym text, admission bigint, consultation bigint, unspecified bigint)
 language plpgsql stable security definer set search_path = '' as $$
 begin
-  if not public.page_is_active('cl') then
-    return;
-  end if;
-  if public.app_role() <> 'admin' and not public.app_page('cl') then
+  if public.app_role() <> 'admin' and not public.app_page('clcounts') then
     return;
   end if;
   return query
@@ -3716,8 +3346,7 @@ language plpgsql stable security definer set search_path = public, pg_temp as $$
 declare
   result jsonb;
 begin
-  if not public.page_is_active('svc')
-     or (
+  if (
        coalesce(public.app_role(), '') is distinct from 'admin'
        and not coalesce(public.app_page('svc'), false)
      ) then
@@ -3795,10 +3424,10 @@ begin
       select jsonb_agg(jsonb_build_object(
         'key', c.clinic->>'key',
         'label', concat(
-          coalesce(nullif(m.short, ''), nullif(m.name, ''), '—'),
+          coalesce(nullif(m.short, ''), nullif(m.name, ''), '-'),
           case when coalesce(c.clinic->>'label', '') <> ''
             then ' (' || (c.clinic->>'label') || ')' else '' end,
-          ' · ', coalesce(c.clinic->>'day', ''), ' ', coalesce(c.clinic->>'half', '')
+          ' | ', coalesce(c.clinic->>'day', ''), ' ', coalesce(c.clinic->>'half', '')
         )
       ) order by c.clinic->>'key')
       from public.config cfg
@@ -3837,9 +3466,6 @@ declare
 begin
   if auth.uid() is null or public.app_role() is distinct from 'admin' then
     raise exception 'Only the admin can swap Monday activities.' using errcode = '42501';
-  end if;
-  if not public.page_is_active('pres') then
-    raise exception 'Monday activities are turned off.' using errcode = '42501';
   end if;
 
   v_mode := lower(btrim(coalesce(p_mode, 'slot')));
@@ -4008,10 +3634,7 @@ begin
   if public.app_role() <> 'admin' then
     raise exception 'Only the admin can change accounts.' using errcode = '42501';
   end if;
-  if not public.page_is_active('accounts') then
-    raise exception 'Accounts is turned off.' using errcode = '42501';
-  end if;
-  if p_role not in ('pending','viewer','resident','admin','fellow','consultant','rotresident','rotfellow','allied','cliniccoord','rescoord','nurse','chief','trainee') then
+  if p_role not in ('pending','viewer','resident','admin','fellow','consultant','rotresident','rotfellow','cliniccoord','rescoord','chief') then
     raise exception 'Unknown role %', p_role;
   end if;
   if p_user = auth.uid() and p_role <> 'admin'
@@ -4022,23 +3645,12 @@ begin
   if old_role is null then
     raise exception 'That account no longer exists.';
   end if;
-  if p_role = 'trainee' then
-    update public.profiles
-       set role = 'trainee',
-           member_id = null,
-           access_add = case when old_role is distinct from 'trainee' then '{}' else access_add end,
-           access_remove = case when old_role is distinct from 'trainee' then '{}' else access_remove end,
-           has_mcq_access = case when old_role is distinct from 'trainee' then true else has_mcq_access end
-     where user_id = p_user;
-  else
-    update public.profiles
-       set role = p_role,
-           member_id = nullif(p_member, ''),
-           access_add = case when old_role is distinct from p_role then '{}' else access_add end,
-           access_remove = case when old_role is distinct from p_role then '{}' else access_remove end,
-           has_mcq_access = case when old_role = 'trainee' then false else has_mcq_access end
-     where user_id = p_user;
-  end if;
+  update public.profiles
+     set role = p_role,
+         member_id = nullif(p_member, ''),
+         access_add = case when old_role is distinct from p_role then '{}' else access_add end,
+         access_remove = case when old_role is distinct from p_role then '{}' else access_remove end
+   where user_id = p_user;
 end $$;
 
 
@@ -4049,9 +3661,6 @@ declare
 begin
   if public.app_role() <> 'admin' then
     raise exception 'Only the admin can lock an account.' using errcode = '42501';
-  end if;
-  if not public.page_is_active('accounts') then
-    raise exception 'Accounts is turned off.' using errcode = '42501';
   end if;
   if p_user = auth.uid() then
     raise exception 'You cannot lock your own account.';
@@ -4068,154 +3677,6 @@ begin
   end if;
   update public.profiles set locked = coalesce(p_locked, false) where user_id = p_user;
 end $$;
-
-
--- Restrictive policies sit on top of the policies already there.
--- A missing table is skipped. Members, config, and periods are left alone
--- because Settings and the pages that are still on use those rows.
--- A shared table stays readable while any page that needs it is still on.
--- Family-resource inserts stay open, so the public form can still send a row.
--- Refill rows already follow app_page inside clinic_req_can_read.
-do $policies$
-declare
-  r record;
-  pol text;
-begin
-  for r in
-    select * from (values
-      ('oncall', 'all', 'public.page_is_active(''oncall'')'),
-      ('presentations', 'all', 'public.page_is_active(''pres'')'),
-      ('pres_swap_log', 'all', 'public.page_is_active(''pres'')'),
-      ('records', 'all', 'public.page_is_active(public.record_page(type))'),
-      ('fellow_leave', 'all', 'public.page_is_active(''fellowleave'')'),
-      ('fellow_consult', 'all', 'public.page_is_active(''fellowconsult'')'),
-      ('fellow_report', 'all', 'public.page_is_active(''fellowreport'')'),
-      ('training_services', 'all', 'public.page_is_active(''svc'')'),
-      ('training_service_providers', 'all', 'public.page_is_active(''svc'')'),
-      ('provider_sessions', 'all', 'public.page_is_active(''svc'')'),
-      ('resident_service_visits', 'all', 'public.page_is_active(''svc'')'),
-      ('profiles', 'all', 'public.page_is_active(''accounts'') or user_id = auth.uid()')
-    ) as v(tbl, cmd, expr)
-  loop
-    if to_regclass('public.' || r.tbl) is null then
-      continue;
-    end if;
-    pol := r.tbl || '_page_active' || case when r.cmd = 'all' then '' else '_' || r.cmd end;
-    execute format('drop policy if exists %I on public.%I', pol, r.tbl);
-    if r.cmd = 'all' then
-      execute format(
-        'create policy %I on public.%I as restrictive for all to authenticated using (%s) with check (%s)',
-        pol, r.tbl, r.expr, r.expr
-      );
-    else
-      execute format(
-        'create policy %I on public.%I as restrictive for %s to authenticated using (%s)',
-        pol, r.tbl, r.cmd, r.expr
-      );
-    end if;
-  end loop;
-end
-$policies$;
-
-
-
-
--- ============================================================ Substance and Forensic question bank
--- NOT APPLIED. Same objects as database/2026-12-11-substance-forensic.sql.
--- The owner runs that file in the Supabase SQL Editor. An agent must not apply it.
-
--- NOT APPLIED. Substance and Forensic: a gated question-bank category and its saved marks.
--- Run in the Supabase SQL Editor after database/2026-11-30-perplexity-work.sql and
--- database/2026-12-01-active-pages.sql. Then run the two 2026-12-11 seed files. One transaction.
--- Does not change any existing table, policy or function. Does not send mail. No triggers.
-
-
-set local lock_timeout = '3s';
-
-
-
-
--- ============================================================ Question bank Exam mode
--- NOT APPLIED. Same objects as database/2026-12-12-question-bank-exam-mode.sql.
--- The owner runs that file in the Supabase SQL Editor. An agent must not apply it.
-
--- NOT APPLIED. Question bank Exam mode: frozen exam attempts scored on the server.
--- Run in the Supabase SQL Editor after database/2026-12-11-substance-forensic.sql
--- (and its two seed files). One transaction. Safe to run again.
--- Does not change any existing table, policy, function or saved Practice mark.
--- No triggers, no email, no Slack, no cron.
---
--- Design
---   * mcq_exam_pool() reads the question bank tables that already exist
---     (mcq_questions, alameera_batches, perplexity_versions, substance_forensic_sets)
---     and lists only items whose answer the source confirms. It is internal:
---     no role can call it directly.
---   * mcq_exam_start() picks the items on the server, without duplicates
---     (one item per equivalence key), and freezes them, with their order, in
---     mcq_exam_items. That table has no grant and no policy: the browser never
---     reads it. Answer keys and rationales leave the database only through
---     mcq_exam_get()/mcq_exam_submit() after the attempt is submitted.
---   * mcq_exam_attempts holds one row per exam (history, scores). No keys in it.
---     Read access follows the Practice pattern: mcq_can_use_examinee().
-
-
-set local lock_timeout = '3s';
-
-
-
-
--- Active pages split (2026-12-18). Same statements as database/2026-12-18-active-pages-split.sql.
--- Built from the live function bodies. The last definition wins.
-
--- Monthly CL Counts as its own page, Active pages scope, and hand-set month totals.
--- The owner runs this in the Supabase SQL Editor. Do not apply it from an agent.
--- One transaction. Does not send mail and does not schedule or remove a job.
--- Replayed locally on Postgres 16: schema.sql loaded, this file run again, then the
--- rollback. The second run copied the current off list into activePagesMine and
--- left settings out. A third run completed. The rollback left activePagesMine
--- and restored the previous function bodies. pg_cron and pg_net are not in that
--- local install, so those two extension lines were skipped and stubbed the same
--- way tests/ai_local_db.sh does.
--- Does not widen who can read CL case rows.
---
--- Each replaced function starts from the live definition. Personal-assistant
--- handling is unchanged: app_role_has_page still maps pa to admin, admin_set_access
--- still refuses a personal assistant changing an admin or pa account, and app_page
--- still uses not in ('admin', 'pa').
---
--- Before this file is applied the website still works, with two limits:
---   Hiding CL Round for everyone also zeroes the month counts for anyone who is
---   not the admin, because the live cl_new_counts and cl_round_counts functions
---   check only page cl. After this file, either open page is enough.
---   A hand-set total is visible to the admin only, until clCountAdjust can be read
---   by the counts page.
---
--- After this file:
---   cl and clcounts are separate. A saved role list that named cl is given clcounts
---   once, in the data step below. The functions do not keep granting clcounts just
---   because the list still names cl, so a role can keep CL Round and drop the counts.
---   The clinic coordinator default is clcounts, not cl. A saved list or name list
---   for that role swaps cl for clcounts when clcounts was not already listed.
---   CL case rows stay closed to that role.
---   The count functions return totals when cl or clcounts is open. No case text.
---   config.clcover is readable from cl, clcounts, or oncall.
---   config.clCountAdjust is the per-month adjustment. Shown number = counted cases
---   plus that adjustment. Only an unlocked admin can write it.
---   config.activePages stays Everyone else. Once activePagesSplit.ownerExempt is
---   true, that list no longer hides pages from the owner. That key stays
---   admin-only. config.pagesSplit is a boolean every signed-in account can
---   read, so the screen stops treating CL Round as Monthly CL Counts.
---   config.activePagesMine is seeded from the current activePages.off list, without
---   settings, so the owner's own menu does not suddenly show pages that were off.
---   A later run does not overwrite activePagesMine if it already exists.
---
--- This does not replace the records policies. type = cl stays unreadable by
--- cliniccoord and rescoord.
-
-
-set local lock_timeout = '3s';
-
-set local statement_timeout = '180s';
 
 
 -- Saved role defaults that name CL Round also name Monthly CL Counts, once.
@@ -4301,140 +3762,61 @@ update public.members m
    );
 
 
-insert into public.config (key, value)
-values ('activePagesSplit', '{"ownerExempt":true}'::jsonb)
-on conflict (key) do update
-  set value = jsonb_set(coalesce(public.config.value, '{}'::jsonb), '{ownerExempt}', 'true'::jsonb, true);
 
 
--- Every signed-in account can read this. It tells the screen that CL Round
--- and Monthly CL Counts are separate. activePagesSplit stays admin-only.
-insert into public.config (key, value)
-values ('pagesSplit', 'true'::jsonb)
-on conflict (key) do update set value = 'true'::jsonb;
 
 
--- Copy the pages that are off for everyone into the owner's own list, once.
--- Settings is never copied. A second run leaves a list the owner has edited.
-insert into public.config (key, value)
-select 'activePagesMine', jsonb_build_object(
-  'off',
-  coalesce((
-    select jsonb_agg(distinct item)
-      from public.config c,
-           jsonb_array_elements_text(
-             case when jsonb_typeof(c.value -> 'off') = 'array' then c.value -> 'off' else '[]'::jsonb end
-           ) as u(item)
-     where c.key = 'activePages'
-       and item is distinct from 'settings'
-       and item <> ''
-  ), '[]'::jsonb)
-)
-where not exists (select 1 from public.config where key = 'activePagesMine');
-
-
-CREATE OR REPLACE FUNCTION public.app_is_pa()
- RETURNS boolean
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
-  select exists (
-    select 1 from public.profiles
-     where user_id = auth.uid() and role = 'pa' and not coalesce(locked, false)
-  );
-$function$;
-
-
-CREATE OR REPLACE FUNCTION public.app_role_has_page(p_role text, p_member text, p_page text)
- RETURNS boolean
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
-  -- A personal assistant ('pa') has the admin's role pages.
+create or replace function public.app_role_has_page(p_role text, p_member text, p_page text) returns boolean
+language sql stable security definer set search_path = public as $$
   select case
-    when n.r is null or n.r = 'pending' or coalesce(p_page, '') = '' then false
+    when p_role is null or p_role = 'pending' or coalesce(p_page, '') = '' then false
     -- Service visits is never a role default. The Access button grants it
     -- to one account. A saved config.access list cannot open it for a role.
     when p_page = 'svc' then false
-    when n.r = 'trainee' then p_page = any (array['osce','results','mcq'])
     when p_page = 'home' then true
-    when exists (select 1 from public.config c where c.key = 'access' and jsonb_exists(c.value, n.r)) then
+    when exists (select 1 from public.config c where c.key = 'access' and jsonb_exists(c.value, p_role)) then
       (
         p_page = any (
-          select jsonb_array_elements_text(c.value -> n.r)
+          select jsonb_array_elements_text(c.value -> p_role)
             from public.config c
            where c.key = 'access'
         )
         and (
-          n.r = 'admin'
-          or p_page <> all (array['approvals','mail','accounts','settings','mylog','mytask','resources'])
+          p_role = 'admin'
+          or p_page <> all (array['approvals','accounts','settings'])
         )
-        and (p_page <> 'mine' or (n.r = 'resident' and coalesce(p_member, '') <> ''))
-        and (p_page <> 'queries' or n.r = 'admin' or coalesce(p_member, '') <> '')
-        and (
-          p_page <> 'panel'
-          or n.r in ('admin', 'consultant', 'cliniccoord')
-          or (n.r in ('fellow', 'resident') and coalesce(p_member, '') <> '')
-        )
+        and (p_page <> 'mine' or (p_role = 'resident' and coalesce(p_member, '') <> ''))
       )
-      or (p_page = 'refill' and n.r = 'fellow' and exists (
-            select 1 from public.members m
-             where m.id = p_member and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-          ))
-    when n.r in ('rotresident', 'rotfellow') then p_page = any (array['schedule','pres','files','places','slack','queries'])
-    when n.r = 'allied' then p_page = any (array['schedule','pres','files','inref','waits','queries','places','slack'])
-    when n.r = 'cliniccoord' then p_page = any (array['schedule','oncall','clcounts','files','inref','intake','waits','queries','panel','places','slack','refill'])
-    when n.r = 'rescoord' then p_page = any (array['schedule','pres','oncall','leave','files','queries','places','slack'])
-    when n.r = 'nurse' then p_page = any (array['schedule','nurse','refill'])
-    when n.r = 'chief' then p_page = any (array['schedule','pres'])
-    when n.r in ('viewer', 'resident', 'admin', 'fellow', 'consultant') then
-      p_page = any (array['schedule','pres','oncall','leave','excuse','cases','cl','clcounts','clinicnew','consults','reports','cosign','inref','waits','files','places','slack','people','rosters'])
-      or (p_page = 'intake' and n.r in ('admin', 'consultant'))
-      or (p_page = 'panel' and (
-            n.r in ('admin', 'consultant')
-            or (n.r in ('fellow', 'resident') and coalesce(p_member, '') <> '')
-          ))
-      or (p_page = 'queries' and (n.r = 'admin' or coalesce(p_member, '') <> ''))
-      or (p_page = 'mine' and n.r = 'resident' and coalesce(p_member, '') <> '')
-      or (p_page = any (array['approvals','mail','accounts','settings','mylog','mytask','resources','slots']) and n.r = 'admin')
-      or (p_page = 'refill' and n.r in ('admin', 'consultant'))
-      or (p_page = 'nurse' and n.r = 'admin')
-      or (p_page = 'refill' and n.r = 'fellow' and exists (
-            select 1 from public.members m
-             where m.id = p_member and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-          ))
-      or (p_page = any (array['fellow','fellowleave','fellowconsult','fellowreport','fellowscreen']) and n.r = 'admin')
+    when p_role in ('rotresident', 'rotfellow') then p_page = any (array['schedule','pres'])
+    when p_role = 'cliniccoord' then p_page = any (array['schedule','oncall','clcounts'])
+    when p_role = 'rescoord' then p_page = any (array['schedule','pres','oncall','leave'])
+    when p_role = 'chief' then p_page = any (array['schedule','pres'])
+    when p_role in ('viewer', 'resident', 'admin', 'fellow', 'consultant') then
+      p_page = any (array['schedule','pres','oncall','leave','cases','clcounts','clinicnew','consults','people','rosters'])
+      or (p_page = 'mine' and p_role = 'resident' and coalesce(p_member, '') <> '')
+      or (p_page = any (array['approvals','accounts','settings']) and p_role = 'admin')
+      or (p_page = any (array['fellow','fellowleave','fellowconsult','fellowreport','fellowscreen']) and p_role = 'admin')
     else false
-  end
-  from (select case when p_role = 'pa' then 'admin' else p_role end as r) n;
-$function$;
+  end;
+$$;
 
 
-CREATE OR REPLACE FUNCTION public.admin_set_access(p_user uuid, p_page text, p_open boolean)
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
+create or replace function public.admin_set_access(p_user uuid, p_page text, p_open boolean) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   p public.profiles;
   add text[];
   rem text[];
   page text := p_page;
-  alameera boolean := false;
   personal boolean := false;
   held boolean := false;
   known text[] := array[
-    'schedule','pres','oncall','leave','excuse','cases','cl','clcounts','clinicnew','consults','reports','cosign',
-    'panel','inref','intake','waits','queries','files','places','slack','people','rosters','mine',
-    'nurse','refill','slots','svc','approvals','mail','accounts','settings','mylog','mytask','resources','mcq',
+    'schedule','pres','oncall','leave','cases','clcounts','clinicnew','consults',
+    'people','rosters','mine','svc','approvals','accounts','settings',
     'fellow','fellowleave','fellowconsult','fellowreport','fellowscreen'
   ];
   mpages text[];
 begin
-  if page in ('book-red', 'book-dsm', 'book-dulcan') then page := 'mcq'; end if;
   if coalesce(public.app_role(), '') is distinct from 'admin' then
     raise exception 'Only the admin can change access.' using errcode = '42501';
   end if;
@@ -4446,22 +3828,13 @@ begin
   end if;
   select * into p from public.profiles where user_id = p_user for update;
   if not found then raise exception 'That account no longer exists.'; end if;
-  if public.app_is_pa() and p.role in ('admin', 'pa') then
-    raise exception 'Only the owner can change this account.' using errcode = '42501';
-  end if;
   if p.role = 'pending' then raise exception 'Give this account a role first.'; end if;
-  if p.role = 'trainee' then
-    raise exception 'A trainee keeps the OSCE and question-bank switches. Change those on the Trainee page.';
-  end if;
-  if page = 'mcq' and p.role in ('admin', 'pa') then
-    raise exception 'The admin keeps the question bank. This does not change who can read the questions.';
-  end if;
   if p_user = auth.uid() and page = 'accounts' and not coalesce(p_open, false) then
     raise exception 'Accounts stays open on your own account, so you can change this again.';
   end if;
-  if coalesce(p_open, false) and p.role not in ('admin', 'pa')
-     and page = any (array['approvals','mail','accounts','settings','mylog','mytask','resources']) then
-    raise exception 'Approvals, Send a message, Accounts, Settings, My cases, My tasks and Family resources stay with the admin role.';
+  if coalesce(p_open, false) and p.role <> 'admin'
+     and page = any (array['approvals','accounts','settings']) then
+    raise exception 'Approvals, Accounts and Settings stay with the admin role.';
   end if;
   add := array_remove(coalesce(p.access_add, '{}'), page);
   rem := array_remove(coalesce(p.access_remove, '{}'), page);
@@ -4469,25 +3842,15 @@ begin
     into personal, mpages
     from public.members m
    where m.id = p.member_id;
-  if not found or p.role in ('admin', 'pa') then
+  if not found or p.role = 'admin' then
     personal := false;
   end if;
   personal := coalesce(personal, false);
-  if page = 'refill' then
-    select exists (
-      select 1 from public.members m
-       where m.id = p.member_id
-         and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-    ) into alameera;
-  end if;
   if personal
      and page = any (coalesce(mpages, '{}'))
-     and page <> all (array['approvals','mail','accounts','settings','mylog','mytask','resources','svc']) then
+     and page <> all (array['approvals','accounts','settings','svc']) then
     held := true;
   elsif not personal and public.app_role_has_page(p.role, p.member_id, page) then
-    held := true;
-  end if;
-  if page = 'refill' and alameera then
     held := true;
   end if;
   if coalesce(p_open, false) then
@@ -4496,217 +3859,76 @@ begin
     rem := rem || page;
   end if;
   update public.profiles set access_add = add, access_remove = rem where user_id = p_user;
-end $function$;
+end $$;
 
 
-CREATE OR REPLACE FUNCTION public.page_is_active(p_page text)
- RETURNS boolean
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
-  select case
-    when p_page = 'settings' or coalesce(p_page, '') = '' then true
-    -- The everyone-else list does not hide pages from the owner once this flag is set.
-    -- Only me is not applied here, so the owner cannot lose the rows behind Settings.
-    when exists (
-      select 1 from public.profiles
-       where user_id = auth.uid()
-         and role = 'admin'
-         and not coalesce(locked, false)
-    ) and exists (
-      select 1 from public.config c
-       where c.key = 'activePagesSplit'
-         and (
-           case jsonb_typeof(c.value -> 'ownerExempt')
-             when 'boolean' then (c.value -> 'ownerExempt') = 'true'::jsonb
-             when 'string' then lower(c.value ->> 'ownerExempt') in ('true', 't', '1', 'yes')
-             else false
-           end
-         )
-    ) then true
-    else not exists (
-      select 1
-        from public.config c
-       where c.key = 'activePages'
-         and jsonb_typeof(c.value -> 'off') = 'array'
-         and (c.value -> 'off') ? p_page
-    )
-  end;
-$function$;
 
 
-CREATE OR REPLACE FUNCTION public.active_pages_guard()
- RETURNS trigger
- LANGUAGE plpgsql
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-begin
-  if new.key = 'clCountAdjust' then
-    if auth.uid() is not null and not exists (
-      select 1 from public.profiles
-       where user_id = auth.uid() and role = 'admin' and not coalesce(locked, false)
-    ) then
-      raise exception 'Only the admin can change the monthly CL counts.' using errcode = '42501';
-    end if;
-    if jsonb_typeof(new.value) is distinct from 'object' then
-      new.value := '{}'::jsonb;
-      return new;
-    end if;
-    select coalesce(jsonb_object_agg(q.k, jsonb_build_object('admission', q.a, 'consultation', q.c)), '{}'::jsonb)
-      into new.value
-      from (
-        select e.key as k,
-               case when coalesce(e.value->>'admission', '') ~ '^-?\d{1,6}$'
-                    then least(greatest((e.value->>'admission')::integer, -100000), 100000)
-                    else 0 end as a,
-               case when coalesce(e.value->>'consultation', '') ~ '^-?\d{1,6}$'
-                    then least(greatest((e.value->>'consultation')::integer, -100000), 100000)
-                    else 0 end as c
-          from jsonb_each(new.value) as e
-         where e.key ~ '^\d{4}-(0[1-9]|1[0-2])$'
-           and jsonb_typeof(e.value) = 'object'
-      ) q
-     where q.a <> 0 or q.c <> 0;
-    new.value := coalesce(new.value, '{}'::jsonb);
-    return new;
-  end if;
-  if new.key = 'activePagesMine' then
-    if auth.uid() is not null and not exists (
-      select 1 from public.profiles
-       where user_id = auth.uid() and role = 'admin' and not coalesce(locked, false)
-    ) then
-      raise exception 'Only the admin can change their own page list.' using errcode = '42501';
-    end if;
-  end if;
-  if new.key is distinct from 'activePages' and new.key is distinct from 'activePagesMine' then
-    return new;
-  end if;
-  if jsonb_typeof(new.value) is distinct from 'object'
-     or jsonb_typeof(new.value -> 'off') is distinct from 'array' then
-    new.value := '{"off":[]}'::jsonb;
-    return new;
-  end if;
-  new.value := jsonb_build_object('off', coalesce((
-    select jsonb_agg(distinct item)
-      from jsonb_array_elements_text(new.value -> 'off') as u(item)
-     where item is distinct from 'settings'
-       and item <> ''
-  ), '[]'::jsonb));
-  return new;
-end $function$;
 
 
-CREATE OR REPLACE FUNCTION public.app_page(p_page text)
- RETURNS boolean
- LANGUAGE plpgsql
- STABLE SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
+create or replace function public.app_page(p_page text) returns boolean
+language plpgsql stable security definer set search_path = public as $$
 declare
   ok boolean;
 begin
-  if not public.page_is_active(p_page) then
-    return false;
-  end if;
-  select case
-    when exists (
-      select 1 from public.profiles p
-       where p.user_id = auth.uid()
-         and p.role = 'trainee'
-         and not coalesce(p.locked, false)
-    ) then
-      case
-        when p_page in ('osce', 'results') then false
-        when p_page = 'mcq' then exists (
-          select 1 from public.profiles p
-           where p.user_id = auth.uid()
-             and p.role = 'trainee'
-             and p.has_mcq_access
-             and not coalesce(p.locked, false)
-        )
-        else false
-      end
-    else exists (
-      select 1 from public.profiles p
-       where p.user_id = auth.uid()
-         and p.role <> 'pending'
-         and not coalesce(p.locked, false)
-         and not (p_page = any (coalesce(p.access_remove, '{}')))
-         and (
-           p_page = 'home'
-           or p_page = any (coalesce(p.access_add, '{}'))
-           or (
-             p.role not in ('admin', 'pa')
-             and p_page <> all (array['approvals','mail','accounts','settings','mylog','mytask','resources','svc'])
-             and exists (
-               select 1 from public.members m
-                where m.id = p.member_id
-                  and m.pages is not null
-                  and p_page = any (m.pages)
-             )
+  select exists (
+    select 1 from public.profiles p
+     where p.user_id = auth.uid()
+       and p.role <> 'pending'
+       and not coalesce(p.locked, false)
+       and not (p_page = any (coalesce(p.access_remove, '{}')))
+       and (
+         p_page = 'home'
+         or p_page = any (coalesce(p.access_add, '{}'))
+         or (
+           p.role <> 'admin'
+           and p_page <> all (array['approvals','accounts','settings','svc'])
+           and exists (
+             select 1 from public.members m
+              where m.id = p.member_id
+                and m.pages is not null
+                and p_page = any (m.pages)
            )
-           or (
-             not exists (
-               select 1 from public.members m
-                where m.id = p.member_id and m.pages is not null and p.role not in ('admin', 'pa')
-             )
-             and public.app_role_has_page(p.role, p.member_id, p_page)
-           )
-           or (p_page = 'refill' and exists (
-                 select 1 from public.members m
-                  where m.id = p.member_id and (m.id = 'f_alahmadi' or m.name ilike '%alameera%')
-               ))
          )
-    )
-  end
+         or (
+           not exists (
+             select 1 from public.members m
+              where m.id = p.member_id and m.pages is not null and p.role <> 'admin'
+           )
+           and public.app_role_has_page(p.role, p.member_id, p_page)
+         )
+       )
+  )
   into ok;
   return coalesce(ok, false);
-end $function$;
+end $$;
 
 
-CREATE OR REPLACE FUNCTION public.config_key_open(p_key text)
- RETURNS boolean
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
+create or replace function public.config_key_open(p_key text) returns boolean
+language sql stable security definer set search_path = public as $$
   select case p_key
     when 'settings' then public.app_page('home') or public.app_role() = 'admin'
     when 'access' then public.app_page('home') or public.app_role() = 'admin'
-    when 'clinics' then public.app_page_any(array['schedule','clinicnew','cases','excuse','leave','slots','nurse','refill','cl','inref','intake','reports','oncall','people'])
+    when 'clinics' then public.app_page_any(array['schedule','clinicnew','cases','leave','clcounts','oncall','people'])
     when 'fixed' then public.app_page_any(array['schedule'])
     when 'groupTherapy' then public.app_page_any(array['schedule'])
-    when 'rosters' then public.app_page_any(array['rosters','schedule','clinicnew','consults','oncall','cases','leave','reports'])
-    when 'orders' then public.app_page_any(array['consults','reports','clinicnew','oncall','rosters'])
-    when 'clcover' then public.app_page_any(array['cl','clcounts','oncall'])
-    when 'slotPlan' then public.app_page_any(array['slots'])
-    when 'slack' then public.app_page_any(array['slack'])
+    when 'rosters' then public.app_page_any(array['rosters','schedule','clinicnew','consults','oncall','cases','leave'])
+    when 'orders' then public.app_page_any(array['consults','clinicnew','oncall','rosters'])
+    when 'clcover' then public.app_page_any(array['clcounts','oncall'])
     when 'email' then public.app_role() = 'admin'
     when 'fellowTrack' then public.app_page_any(array['fellow','fellowleave','fellowconsult','fellowreport','fellowscreen'])
-    when 'activePages' then public.app_role() <> 'pending'
-    when 'pagesSplit' then true
-    when 'activePagesMine' then public.app_role() = 'admin'
-    when 'activePagesSplit' then public.app_role() = 'admin'
-    when 'clCountAdjust' then public.app_role() = 'admin' or public.app_page('cl') or public.app_page('clcounts')
+    when 'clCountAdjust' then public.app_role() = 'admin' or public.app_page('clcounts')
+    when 'reminders' then public.app_role() = 'admin'
     else public.app_role() = 'admin'
   end;
-$function$;
+$$;
 
 
-CREATE OR REPLACE FUNCTION public.cl_new_counts()
- RETURNS TABLE(ym text, n bigint)
- LANGUAGE plpgsql
- STABLE SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
+create or replace function public.cl_new_counts()
+returns table (ym text, n bigint)
+language plpgsql stable security definer set search_path = public as $$
 begin
-  if not public.page_is_active('cl') and not public.page_is_active('clcounts') then
-    return;
-  end if;
-  if public.app_role() <> 'admin'
-     and not public.app_page('cl')
-     and not public.app_page('clcounts') then
+  if public.app_role() <> 'admin' and not public.app_page('clcounts') then
     return;
   end if;
   return query
@@ -4716,22 +3938,14 @@ begin
        and coalesce(r.data->>'origin', 'new') <> 'endorsed'
        and coalesce(r.data->>'date', '') ~ '^\d{4}-\d{2}-\d{2}$'
      group by 1;
-end $function$;
+end $$;
 
 
-CREATE OR REPLACE FUNCTION private.cl_round_counts()
- RETURNS TABLE(ym text, admission bigint, consultation bigint, unspecified bigint)
- LANGUAGE plpgsql
- STABLE SECURITY DEFINER
- SET search_path TO ''
-AS $function$
+create or replace function private.cl_round_counts()
+returns table (ym text, admission bigint, consultation bigint, unspecified bigint)
+language plpgsql stable security definer set search_path = '' as $$
 begin
-  if not public.page_is_active('cl') and not public.page_is_active('clcounts') then
-    return;
-  end if;
-  if public.app_role() <> 'admin'
-     and not public.app_page('cl')
-     and not public.app_page('clcounts') then
+  if public.app_role() <> 'admin' and not public.app_page('clcounts') then
     return;
   end if;
   return query
@@ -4744,15 +3958,14 @@ begin
        and coalesce(r.data->>'origin', 'new') <> 'endorsed'
        and coalesce(r.data->>'date', '') ~ '^\d{4}-\d{2}-\d{2}$'
      group by 1;
-end $function$;
+end $$;
 
 
 
 
 -- ============================================================ security hardening (2026-12-19)
--- Same rules as database/2026-12-19-security-hardening.sql.
 -- Public places still go live immediately. app_role() is not replaced, so an
--- unlocked personal assistant still counts as admin.
+-- unlocked admin still counts as admin.
 -- The owner runs the dated file on an existing database. This section keeps a
 -- fresh run of schema.sql on the same rules.
 
@@ -4762,51 +3975,17 @@ set local lock_timeout = '3s';
 set local statement_timeout = '180s';
 
 
-alter table public.profiles add column if not exists slack_nonce_at timestamptz;
 
 
 -- The department schema has no public places, intake, clinic-request, or
 -- family-resource table, so this trigger does not count those rows.
-create or replace function public.public_form_throttle() returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-begin
-  -- Places, intake, clinic requests, and family resources are not in this schema.
-  return new;
-end $$;
 
 
-revoke all on function public.public_form_throttle() from public;
-
-grant execute on function public.public_form_throttle() to anon, authenticated;
-
-
--- Co-sign: the recipient is a consultant or fellow, and not the sender.
--- Audit columns for a non-admin insert come from the session. The admin path,
--- including a personal assistant, is left as the client sent it.
 create or replace function public.records_before_insert() returns trigger
 language plpgsql
 set search_path = public
 as $$
-declare
-  dest text;
 begin
-  if new.type = 'cosign' then
-    dest := coalesce(new.data ->> 'toId', '');
-    if dest = '' or dest = coalesce(new.member_id, '') then
-      raise exception 'Send a co-sign request to a consultant or fellow, not to yourself.'
-        using errcode = '42501';
-    end if;
-    if not exists (
-      select 1 from public.members m
-       where m.id = dest and m.grp in ('consultant', 'fellow')
-    ) then
-      raise exception 'Send a co-sign request to a consultant or fellow, not to yourself.'
-        using errcode = '42501';
-    end if;
-  end if;
   if auth.uid() is not null and public.app_role() is distinct from 'admin' then
     new.submitted_by := auth.uid();
     new.submitted_at := now();
@@ -4835,18 +4014,7 @@ create policy records_insert on public.records for insert to authenticated with 
   public.app_role() = 'admin'
   or (public.app_role() = 'resident' and status = 'pending'
       and submitted_by = auth.uid() and member_id = public.app_member()
-      and public.app_page(public.record_page(type))
-      and (
-        type is distinct from 'cosign'
-        or (
-          coalesce(data ->> 'toId', '') <> ''
-          and coalesce(data ->> 'toId', '') is distinct from coalesce(member_id, '')
-          and exists (
-            select 1 from public.members m
-             where m.id = data ->> 'toId' and m.grp in ('consultant', 'fellow')
-          )
-        )
-      ))
+      and public.app_page(public.record_page(type)))
 );
 
 
@@ -4889,7 +4057,6 @@ create trigger fellow_report_stamp before insert on public.fellow_report
 
 
 -- ============================================================ dated clinic changes (2026-12-20)
--- Same rules as database/2026-12-20-clinic-edits.sql for the objects this file
 -- already defines (the table, the helper, leave notices, who covers a clinic,
 -- and the phone widget). clinics_on, the schedule email, and Slack are updated
 -- in the dated file, because those functions are created by later migrations.
@@ -5046,7 +4213,7 @@ drop policy if exists clinic_edits_read on public.clinic_edits;
 create policy clinic_edits_read on public.clinic_edits
   for select to authenticated
   using ((select public.app_page_any(array[
-    'schedule','clinicnew','leave','excuse','cases','slots','nurse','refill','oncall','cl'
+    'schedule','clinicnew','leave','cases','oncall','clcounts'
   ])));
 
 
@@ -5202,7 +4369,7 @@ create or replace function public.email_wrap(p_body text, p_site text) returns t
 language sql immutable as $$
   select '<!doctype html><html><body style="margin:0;padding:0;background:#f4f5f7">'
       || '<div style="max-width:560px;margin:0 auto;padding:24px 20px;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#111;line-height:1.5">'
-      || '<div style="font-weight:700;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:#6b7280;margin:0 0 16px">Child &amp; Adolescent Psychiatry · KKUH</div>'
+      || '<div style="font-weight:700;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:#6b7280;margin:0 0 16px">Child &amp; Adolescent Psychiatry | KKUH</div>'
       || p_body
       || '<p style="margin:24px 0 0"><a href="' || p_site || '" style="background:#1d4ed8;color:#fff;text-decoration:none;padding:10px 16px;border-radius:8px;display:inline-block">Open the hub</a></p>'
       || '<p style="margin:20px 0 0;font-size:12px;color:#9ca3af">You get this because you have an account on the department hub. Ask the admin to stop them.</p>'
@@ -5372,7 +4539,7 @@ end $$;
 --   trigger  case_clinicnew_guard on public.records (before)
 --   trigger  case_to_clinicnew on public.records (after)
 -- No existing object is changed. Past cases are not touched: see
--- 2026-12-06-case-to-clinic-new-backfill.sql (preview only, not run).
+-- Past cases are not backfilled by this file.
 
 -- begin;
 
@@ -5419,7 +4586,6 @@ declare
   prev text;
 begin
   if c.type <> 'case' or c.status <> 'approved' or c.member_id is null then return; end if;
-  if not public.page_is_active('clinicnew') then return; end if;
   begin
     d := coalesce((c.data ->> 'date')::date,
                   (select min(x::date) from jsonb_array_elements_text(case when jsonb_typeof(c.data -> 'dates') = 'array' then c.data -> 'dates' else '[]'::jsonb end) x));
@@ -5663,13 +4829,13 @@ begin
       html := html || '<h3 style="margin:14px 0 4px;font-size:15px">' || public.h((cl ->> 'day') || ' ' || cur) || '</h3>';
     end if;
     txt := txt || '  ' || (cl ->> 'half') || '  ' || coalesce(cl ->> 'consultant', '') || coalesce(nullif(' (' || (cl ->> 'label') || ')', ' ()'), '')
-               || ': ' || coalesce((select string_agg(x, ', ') from jsonb_array_elements_text(cl -> 'people') x), '—') || E'\n';
-    html := html || '<p style="margin:0 0 4px">' || public.h((cl ->> 'half') || ' · ' || coalesce(cl ->> 'consultant', '')
+               || ': ' || coalesce((select string_agg(x, ', ') from jsonb_array_elements_text(cl -> 'people') x), '-') || E'\n';
+    html := html || '<p style="margin:0 0 4px">' || public.h((cl ->> 'half') || ' | ' || coalesce(cl ->> 'consultant', '')
                || coalesce(nullif(' (' || (cl ->> 'label') || ')', ' ()'), '') || ': '
-               || coalesce((select string_agg(x, ', ') from jsonb_array_elements_text(cl -> 'people') x), '—')) || '</p>';
+               || coalesce((select string_agg(x, ', ') from jsonb_array_elements_text(cl -> 'people') x), '-')) || '</p>';
   end loop;
   return jsonb_build_object(
-    'subject', 'Clinic schedule ' || to_char(p_from, 'DD Mon') || ' – ' || to_char(p_to, 'DD Mon YYYY') || case when p_scope = 'own' then ' · ' || name else '' end,
+    'subject', 'Clinic schedule ' || to_char(p_from, 'DD Mon') || ' - ' || to_char(p_to, 'DD Mon YYYY') || case when p_scope = 'own' then ' | ' || name else '' end,
     'scope', p_scope, 'from', p_from, 'to', p_to, 'member', p_member, 'rows', rows,
     'text', case when rows = '[]'::jsonb then 'No clinics in this range.' else ltrim(txt, E'\n') end,
     'html', case when rows = '[]'::jsonb then '<p>No clinics in this range.</p>' else html end);
@@ -5692,7 +4858,6 @@ declare
   v_err text;
 begin
   if public.app_role() <> 'admin' then raise exception 'Only the admin can send the schedule.' using errcode = '42501'; end if;
-  if not public.page_is_active('schedule') then raise exception 'The Clinic schedule page is turned off.' using errcode = '42501'; end if;
   if p_channel not in ('inbox', 'email') then raise exception 'Choose in-site or email.'; end if;
   pv := public.schedule_send_preview(p_member, p_scope, p_from, p_to);
   select m.name into v_name from public.members m where m.id = p_member;
@@ -5781,7 +4946,7 @@ language sql stable security definer set search_path = public as $$
   )
   select cl.clinic_key,
          cl.half,
-         coalesce(cm.short, cm.name, '—') as consultant,
+         coalesce(cm.short, cm.name, '-') as consultant,
          cl.label,
          cl.new_slots,
          public.clinic_is_closed(cl.clinic_key, d, coalesce((select per.closed from per), '[]'::jsonb)) as closed,
@@ -5838,7 +5003,7 @@ begin
           'people', '[]'::jsonb, 'closed', true,
           'note', coalesce((select case when e.date_to is null then 'Closed until further notice'
                                         else 'Closed through ' || to_char(e.date_to, 'DD/MM/YYYY') end
-                                 || case when coalesce(e.reason, '') <> '' then ' · ' || e.reason else '' end
+                                 || case when coalesce(e.reason, '') <> '' then ' | ' || e.reason else '' end
                             from public.clinic_edit_on(cl ->> 'key', d) e), 'Closed')));
         continue;
       end if;
@@ -5864,18 +5029,18 @@ begin
     if coalesce((cl ->> 'closed')::boolean, false) then
       txt := txt || '  ' || (cl ->> 'half') || '  ' || coalesce(cl ->> 'consultant', '') || coalesce(nullif(' (' || (cl ->> 'label') || ')', ' ()'), '')
                  || ': ' || coalesce(cl ->> 'note', 'Closed') || E'\n';
-      html := html || '<p style="margin:0 0 4px">' || public.h((cl ->> 'half') || ' · ' || coalesce(cl ->> 'consultant', '')
+      html := html || '<p style="margin:0 0 4px">' || public.h((cl ->> 'half') || ' | ' || coalesce(cl ->> 'consultant', '')
                  || coalesce(nullif(' (' || (cl ->> 'label') || ')', ' ()'), '') || ': ' || coalesce(cl ->> 'note', 'Closed')) || '</p>';
     else
       txt := txt || '  ' || (cl ->> 'half') || '  ' || coalesce(cl ->> 'consultant', '') || coalesce(nullif(' (' || (cl ->> 'label') || ')', ' ()'), '')
-                 || ': ' || coalesce((select string_agg(x, ', ') from jsonb_array_elements_text(cl -> 'people') x), '—') || E'\n';
-      html := html || '<p style="margin:0 0 4px">' || public.h((cl ->> 'half') || ' · ' || coalesce(cl ->> 'consultant', '')
+                 || ': ' || coalesce((select string_agg(x, ', ') from jsonb_array_elements_text(cl -> 'people') x), '-') || E'\n';
+      html := html || '<p style="margin:0 0 4px">' || public.h((cl ->> 'half') || ' | ' || coalesce(cl ->> 'consultant', '')
                  || coalesce(nullif(' (' || (cl ->> 'label') || ')', ' ()'), '') || ': '
-                 || coalesce((select string_agg(x, ', ') from jsonb_array_elements_text(cl -> 'people') x), '—')) || '</p>';
+                 || coalesce((select string_agg(x, ', ') from jsonb_array_elements_text(cl -> 'people') x), '-')) || '</p>';
     end if;
   end loop;
   return jsonb_build_object(
-    'subject', 'Clinic schedule ' || to_char(p_from, 'DD Mon') || ' – ' || to_char(p_to, 'DD Mon YYYY') || case when p_scope = 'own' then ' · ' || name else '' end,
+    'subject', 'Clinic schedule ' || to_char(p_from, 'DD Mon') || ' - ' || to_char(p_to, 'DD Mon YYYY') || case when p_scope = 'own' then ' | ' || name else '' end,
     'scope', p_scope, 'from', p_from, 'to', p_to, 'member', p_member, 'rows', rows,
     'text', case when rows = '[]'::jsonb then 'No clinics in this range.' else ltrim(txt, E'\n') end,
     'html', case when rows = '[]'::jsonb then '<p>No clinics in this range.</p>' else html end);
@@ -5900,16 +5065,16 @@ begin
   -- a session with no clinic still has something in it (academic activity, CL rounds): say so
   select string_agg(x.line, '' order by x.hf) into clinics from (
     select hf,
-      '<li style="margin:0 0 6px"><b>' || case when hf = 'AM' then 'Morning' else 'Afternoon' end || '</b> · '
+      '<li style="margin:0 0 6px"><b>' || case when hf = 'AM' then 'Morning' else 'Afternoon' end || '</b> | '
       || coalesce(
            (select string_agg(public.h(c.consultant)
                               || case when c.label <> '' then ' (' || public.h(c.label) || ')' else '' end
-                              || case when c.closed then ' — <i>' || public.h(coalesce((
+                              || case when c.closed then ' - <i>' || public.h(coalesce((
                   select case when e.date_to is null then 'Closed until further notice'
                               else 'Closed through ' || to_char(e.date_to, 'DD/MM/YYYY') end
-                      || case when coalesce(e.reason, '') <> '' then ' · ' || e.reason else '' end
+                      || case when coalesce(e.reason, '') <> '' then ' | ' || e.reason else '' end
                     from public.clinic_edit_on(c.clinic_key, d) e), 'Closed')) || '</i>'
-                                      when c.people = '' then ' — <i>no one assigned</i>'
+                                      when c.people = '' then ' - <i>no one assigned</i>'
                                       else '<br>' || public.h(c.people) end
                               || case when c.closed or c.new_slots < 1 or t.who is null then ''
                                       else '<br><span style="display:inline-block;margin-top:3px;background:#fef3c7;'
@@ -5930,7 +5095,7 @@ begin
       from unnest(array['AM', 'PM']) hf
   ) x;
 
-  select m.name || coalesce(' · ' || m.phone, '')
+  select m.name || coalesce(' | ' || m.phone, '')
          || case when p_member is not null and o.member_id = p_member then ' (that''s you)' else '' end
     into oncall_line
     from public.oncall o join public.members m on m.id = o.member_id
@@ -5944,7 +5109,7 @@ begin
   body := '<p style="margin:0 0 4px;font-size:15px">Good morning' ||
           case when p_name is null then '' else ' ' || public.h(split_part(p_name, ' ', 1)) end || ',</p>' ||
           '<p style="margin:0 0 18px;color:#555">' || public.h(public.pretty_date(d)) ||
-          case when holiday is null then '' else ' · <b>' || public.h(holiday) || '</b>' end || '</p>';
+          case when holiday is null then '' else ' | <b>' || public.h(holiday) || '</b>' end || '</p>';
 
   -- Monday leads with the academic programme; Sunday gives a day's notice of it
   if extract(dow from d) = 1 then
@@ -5955,7 +5120,7 @@ begin
   elsif extract(dow from d) = 0 then
     mon := public.monday_html(d + 1, p_member);
     if mon <> '' then
-      body := body || '<h3 style="margin:0 0 6px;font-size:15px">Tomorrow — Monday activities</h3><ul style="margin:0 0 18px;padding-left:18px">' || mon || '</ul>';
+      body := body || '<h3 style="margin:0 0 6px;font-size:15px">Tomorrow - Monday activities</h3><ul style="margin:0 0 18px;padding-left:18px">' || mon || '</ul>';
     end if;
   end if;
 
@@ -5978,7 +5143,6 @@ end $$;
 -- Send one week of Service visits to one person: in-site inbox or email.
 -- The owner runs this in the Supabase SQL Editor after review. Safe to run
 -- again. Admin only (app_role() = 'admin'; a personal assistant counts as
--- admin there). Needs database/2026-12-05-schedule-send.sql first: it reuses
 -- member_inbox and schedule_send_log, and the existing email_send() (Resend).
 -- No new provider, no new secret, no new table, no change to an existing object.
 --
@@ -6011,7 +5175,6 @@ declare
   day text;
 begin
   if public.app_role() <> 'admin' then raise exception 'Only the admin can send the schedule.' using errcode = '42501'; end if;
-  if not public.page_is_active('svc') then raise exception 'The Service visits page is turned off.' using errcode = '42501'; end if;
   if p_week is null then raise exception 'Choose the week.'; end if;
   v_start := p_week - extract(dow from p_week)::int;
   v_end := v_start + 4;
@@ -6024,7 +5187,7 @@ begin
            coalesce(ts.name, 'Service') as service,
            coalesce(rm.name, nullif(btrim(v.member_name), ''), 'Former resident') as resident,
            pm.name as provider,
-           coalesce((select coalesce(nullif(cm.short, ''), cm.name) || coalesce(nullif(' (' || (x ->> 'label') || ')', ' ()'), '') || ' · ' || (x ->> 'day') || ' ' || (x ->> 'half')
+           coalesce((select coalesce(nullif(cm.short, ''), cm.name) || coalesce(nullif(' (' || (x ->> 'label') || ')', ' ()'), '') || ' | ' || (x ->> 'day') || ' ' || (x ->> 'half')
                        from public.config c
                        cross join lateral jsonb_array_elements(c.value) x
                        left join public.members cm on cm.id = x ->> 'consultant'
@@ -6050,13 +5213,13 @@ begin
                || coalesce(nullif(' with ' || coalesce(r.provider, ''), ' with '), '')
                || coalesce(nullif(' (excused from ' || coalesce(r.clinic, '') || ')', ' (excused from )'), '')
                || case when r.status = 'done' then ' [done]' else '' end || E'\n';
-    html := html || '<p style="margin:0 0 4px">' || public.h(r.half || ' · ' || r.service || ': ' || r.resident
+    html := html || '<p style="margin:0 0 4px">' || public.h(r.half || ' | ' || r.service || ': ' || r.resident
                || coalesce(nullif(' with ' || coalesce(r.provider, ''), ' with '), '')
                || coalesce(nullif(' (excused from ' || coalesce(r.clinic, '') || ')', ' (excused from )'), '')
                || case when r.status = 'done' then ' [done]' else '' end) || '</p>';
   end loop;
   return jsonb_build_object(
-    'subject', 'Service visits ' || to_char(v_start, 'DD Mon') || ' – ' || to_char(v_end, 'DD Mon YYYY') || case when v_name is not null then ' · ' || v_name else '' end,
+    'subject', 'Service visits ' || to_char(v_start, 'DD Mon') || ' - ' || to_char(v_end, 'DD Mon YYYY') || case when v_name is not null then ' | ' || v_name else '' end,
     'kind', 'service_visits', 'from', v_start, 'to', v_end, 'filter', v_filter, 'rows', rows,
     'text', case when rows = '[]'::jsonb then 'No service visits in this week.' else ltrim(txt, E'\n') end,
     'html', case when rows = '[]'::jsonb then '<p>No service visits in this week.</p>' else html end);
@@ -6081,7 +5244,6 @@ declare
   v_err text;
 begin
   if public.app_role() <> 'admin' then raise exception 'Only the admin can send the schedule.' using errcode = '42501'; end if;
-  if not public.page_is_active('svc') then raise exception 'The Service visits page is turned off.' using errcode = '42501'; end if;
   if p_channel not in ('inbox', 'email') then raise exception 'Choose in-site or email.'; end if;
   pv := public.service_visits_send_preview(p_week, p_filter);
   v_from := (pv ->> 'from')::date;
@@ -6170,7 +5332,7 @@ end
 $ext_exec$;
 
 -- Anon is signed out. The department sign-in page uses Supabase Auth, not
--- member_is_consultant or public_form_throttle, so anon is granted nothing.
+-- member_is_consultant, so anon is granted nothing.
 -- Authenticated gets each rpc the site calls, plus each function a row
 -- policy evaluates in that account's name. Helpers used only inside
 -- security-definer functions (email_*, resend_key, digest_html,
@@ -6190,7 +5352,6 @@ grant execute on function public.record_page(text) to authenticated;
 grant execute on function public.riyadh_today() to authenticated;
 grant execute on function public.leave_for_my_clinic(text, date, date) to authenticated;
 grant execute on function public.fellow_is_fellow(text) to authenticated;
-grant execute on function public.page_is_active(text) to authenticated;
 grant execute on function public.list_member_names() to authenticated;
 grant execute on function public.request_member(text) to authenticated;
 grant execute on function public.admin_set_profile(uuid, text, text) to authenticated;

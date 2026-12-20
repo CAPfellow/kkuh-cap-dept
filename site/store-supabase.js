@@ -39,10 +39,14 @@
     createdByName: r.created_by_name || '',
   });
   const hhmm = (t) => (t ? String(t).slice(0, 5) : '');
-  const ID_KEY = new RegExp(['m', 'r', 'n'].join('') + '|patient|national|iqama|file_no|file_num|hosp_id|medical_record', 'i');
-  function stripIdKeys(obj) {
-    const d = Object.assign({}, obj || {});
-    Object.keys(d).forEach((k) => { if (ID_KEY.test(k)) delete d[k]; });
+  const ID_KEY = /mrn|patient|national|iqama|file_no|file_num|hosp_id|medical_record/i;
+  function stripIdKeys(value) {
+    if (Array.isArray(value)) return value.map(stripIdKeys);
+    if (!value || typeof value !== 'object') return value;
+    const d = {};
+    Object.keys(value).forEach((k) => {
+      if (!ID_KEY.test(k)) d[k] = stripIdKeys(value[k]);
+    });
     return d;
   }
   const recordFromRow = (r) => Object.assign({}, stripIdKeys(r.data || {}), { id: r.id, type: r.type, memberId: r.member_id || r.member_key || '', memberName: r.member_name || '', status: r.status, uid: r.submitted_by, at: r.submitted_at, decidedAt: r.decided_at, note: r.decision_note || '' });
@@ -131,8 +135,7 @@
       return { applied: true, quiet: false };
     }
     const adminP = role === 'admin' ? fetchAll('profiles', 'created_at') : Promise.resolve(null);
-    // Monthly CL Counts can be open when CL Round is not. The aggregate is empty
-    // unless this account may see one of those pages, and it returns no case text.
+    // Monthly CL Counts uses the aggregate totals. The call returns no case text.
     // A failed call must not stop the rest of the hub from loading.
     const countP = Promise.all([sb.rpc('cl_new_counts'), sb.rpc('cl_round_counts')]).catch((err) => {
       const error = { message: (err && err.message) || 'The monthly counts are not available.' };
@@ -621,7 +624,7 @@
     if (!a) return;
     const member = (d.members || []).find((m) => m.id === a.member_id);
     const ownPages = a.role !== 'admin' && member && Array.isArray(member.pages) ? member.pages : null;
-    const has = window.PageAccess.grantHeld(a.role, ownPages, page, ownPages ? false : roleHasPage(a.role, a.member_id, page), false);
+    const has = window.PageAccess.grantHeld(a.role, ownPages, page, ownPages ? false : roleHasPage(a.role, a.member_id, page));
     let add = (a.access_add || []).filter((p) => p !== page);
     let rem = (a.access_remove || []).filter((p) => p !== page);
     if (open) { if (!has) add = add.concat([page]); }
