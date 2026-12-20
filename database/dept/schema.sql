@@ -1694,7 +1694,7 @@ on conflict (key) do nothing;
 -- ---------------------------------------------------------------- sent log
 create table if not exists public.reminder_sent (
   id         bigserial primary key,
-  kind       text not null check (kind in ('allied_week', 'supervisor_30', 'supervisor_14', 'consultant_week')),
+  kind       text not null check (kind in ('allied_week', 'supervisor_30', 'supervisor_14', 'resident_30', 'resident_14', 'consultant_week')),
   target     text not null check (char_length(target) between 1 and 80),
   item       text not null check (char_length(item) between 1 and 80),
   on_date    date not null,
@@ -1726,7 +1726,7 @@ alter table public.reminder_sent drop constraint if exists reminder_sent_kind_ch
 
 alter table public.reminder_sent
   add constraint reminder_sent_kind_check
-  check (kind in ('allied_week', 'supervisor_30', 'supervisor_14', 'consultant_week'));
+  check (kind in ('allied_week', 'supervisor_30', 'supervisor_14', 'resident_30', 'resident_14', 'consultant_week'));
 
 comment on table public.reminder_sent is
   'One row per reminder attempt. A status of sent blocks a second send for the same kind, target, item and date. Admin read only.';
@@ -2166,6 +2166,9 @@ begin
 end $$;
 
 
+-- Supervisor and resident rows for talk or course presentations 30 or 14 days
+-- away. 14-day rows are selected only by date and do not read 30-day status.
+-- Bodies name the presenter and the date. They do not include the topic.
 create or replace function public.reminder_preview_supervisor(p_today date)
 returns table (
   kind text,
@@ -2189,17 +2192,14 @@ begin
          pr.date,
          pe.email,
          pe.name,
-         ('Presentation in ' || case when pr.date = v_today + 30 then '30' else '14' end || ' days | ' || m.name)::text,
+         (case when pr.date = v_today + 30 then '30-day' else '14-day' end
+          || ' reminder: ' || m.name || ' is presenting')::text,
          (
            '<p style="margin:0 0 14px;font-size:15px">Hello '
            || public.h(coalesce(nullif(btrim(pe.name), ''), 'there'))
            || ',</p><p style="margin:0 0 14px"><b>' || public.h(m.name)
-           || '</b> is presenting on <b>' || public.h(public.pretty_date(pr.date)) || '</b>.</p>'
-           || case
-                when coalesce(btrim(pr.topic), '') = '' then ''
-                else '<p style="margin:0 0 14px">Topic: <b>' || public.h(pr.topic) || '</b></p>'
-              end
-           || '<p style="margin:0 0 14px">This is the '
+           || '</b> is presenting on <b>' || public.h(public.pretty_date(pr.date))
+           || '</b>.</p><p style="margin:0 0 14px">This is the '
            || case when pr.date = v_today + 30 then '30-day' else '14-day' end
            || ' reminder.</p>'
          )::text,
@@ -2211,6 +2211,35 @@ begin
     from public.presentations pr
     join public.members m on m.id = pr.member_id
     left join lateral public.reminder_person_email(m.supervisor_id) pe on true
+   where pr.member_id is not null
+     and m.grp = 'resident'
+     and pr.kind in ('talk', 'course')
+     and (pr.date = v_today + 30 or pr.date = v_today + 14)
+  union all
+  select case when pr.date = v_today + 30 then 'resident_30' else 'resident_14' end,
+         m.id,
+         pr.id,
+         pr.date,
+         pe.email,
+         pe.name,
+         (case when pr.date = v_today + 30 then '30-day' else '14-day' end
+          || ' reminder: you are presenting')::text,
+         (
+           '<p style="margin:0 0 14px;font-size:15px">Hello '
+           || public.h(coalesce(nullif(btrim(pe.name), ''), nullif(btrim(m.name), ''), 'there'))
+           || ',</p><p style="margin:0 0 14px">You are presenting on <b>'
+           || public.h(public.pretty_date(pr.date))
+           || '</b>.</p><p style="margin:0 0 14px">This is the '
+           || case when pr.date = v_today + 30 then '30-day' else '14-day' end
+           || ' reminder.</p>'
+         )::text,
+         case
+           when coalesce(pe.email, '') = '' then 'no email address'
+           else null
+         end
+    from public.presentations pr
+    join public.members m on m.id = pr.member_id
+    left join lateral public.reminder_person_email(m.id) pe on true
    where pr.member_id is not null
      and m.grp = 'resident'
      and pr.kind in ('talk', 'course')
@@ -2247,6 +2276,9 @@ begin
 end $$;
 
 
+-- Sends supervisor and resident presentation reminders for today in Riyadh.
+-- A 14-day send does not depend on whether the 30-day reminder was sent,
+-- failed, skipped, or never attempted.
 create or replace function public.send_supervisor_reminders() returns integer
 language plpgsql security definer set search_path = public as $$
 declare
@@ -3100,7 +3132,7 @@ begin
       update public.reminder_sent
          set status = 'skipped',
              note = 'Presenter changed by a swap. A later reminder can use the new presenter.'
-       where kind in ('supervisor_30', 'supervisor_14')
+       where kind in ('supervisor_30', 'supervisor_14', 'resident_30', 'resident_14')
          and item in (a.id, b.id)
          and status = 'sent';
       get diagnostics v_cleared = row_count;
@@ -3505,7 +3537,7 @@ begin
       update public.reminder_sent
          set status = 'skipped',
              note = 'Presenter changed by a swap. A later reminder can use the new presenter.'
-       where kind in ('supervisor_30', 'supervisor_14')
+       where kind in ('supervisor_30', 'supervisor_14', 'resident_30', 'resident_14')
          and item in (a.id, b.id)
          and status = 'sent';
       get diagnostics v_cleared = row_count;
