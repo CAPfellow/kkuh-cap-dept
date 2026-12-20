@@ -1,9 +1,9 @@
 -- Day 5 domain update for the department database (project odlrbcsfmqzzjtmcjvia).
--- Do not run this on the capsychiatry.org project.
+-- Do not run this on any other project.
 --
 -- Applied schema 583bda6 already defaults these four functions to
 -- https://kkuh-cap-hub.netlify.app. This file creates them again with that
--- same default, so a copy that still says https://capsychiatry.org is replaced.
+-- same default, so a copy that still names another host is replaced.
 -- Running the file again leaves that address as it is.
 --
 -- CREATE OR REPLACE keeps existing EXECUTE grants. This file does not grant.
@@ -270,16 +270,16 @@ begin
   -- a session with no clinic still has something in it (academic activity, CL rounds): say so
   select string_agg(x.line, '' order by x.hf) into clinics from (
     select hf,
-      '<li style="margin:0 0 6px"><b>' || case when hf = 'AM' then 'Morning' else 'Afternoon' end || '</b> · '
+      '<li style="margin:0 0 6px"><b>' || case when hf = 'AM' then 'Morning' else 'Afternoon' end || '</b> | '
       || coalesce(
            (select string_agg(public.h(c.consultant)
                               || case when c.label <> '' then ' (' || public.h(c.label) || ')' else '' end
-                              || case when c.closed then ' — <i>' || public.h(coalesce((
+                              || case when c.closed then ' - <i>' || public.h(coalesce((
                   select case when e.date_to is null then 'Closed until further notice'
                               else 'Closed through ' || to_char(e.date_to, 'DD/MM/YYYY') end
-                      || case when coalesce(e.reason, '') <> '' then ' · ' || e.reason else '' end
+                      || case when coalesce(e.reason, '') <> '' then ' | ' || e.reason else '' end
                     from public.clinic_edit_on(c.clinic_key, d) e), 'Closed')) || '</i>'
-                                      when c.people = '' then ' — <i>no one assigned</i>'
+                                      when c.people = '' then ' - <i>no one assigned</i>'
                                       else '<br>' || public.h(c.people) end
                               || case when c.closed or c.new_slots < 1 or t.who is null then ''
                                       else '<br><span style="display:inline-block;margin-top:3px;background:#fef3c7;'
@@ -300,7 +300,7 @@ begin
       from unnest(array['AM', 'PM']) hf
   ) x;
 
-  select m.name || coalesce(' · ' || m.phone, '')
+  select m.name || coalesce(' | ' || m.phone, '')
          || case when p_member is not null and o.member_id = p_member then ' (that''s you)' else '' end
     into oncall_line
     from public.oncall o join public.members m on m.id = o.member_id
@@ -314,7 +314,7 @@ begin
   body := '<p style="margin:0 0 4px;font-size:15px">Good morning' ||
           case when p_name is null then '' else ' ' || public.h(split_part(p_name, ' ', 1)) end || ',</p>' ||
           '<p style="margin:0 0 18px;color:#555">' || public.h(public.pretty_date(d)) ||
-          case when holiday is null then '' else ' · <b>' || public.h(holiday) || '</b>' end || '</p>';
+          case when holiday is null then '' else ' | <b>' || public.h(holiday) || '</b>' end || '</p>';
 
   -- Monday leads with the academic programme; Sunday gives a day's notice of it
   if extract(dow from d) = 1 then
@@ -325,7 +325,7 @@ begin
   elsif extract(dow from d) = 0 then
     mon := public.monday_html(d + 1, p_member);
     if mon <> '' then
-      body := body || '<h3 style="margin:0 0 6px;font-size:15px">Tomorrow — Monday activities</h3><ul style="margin:0 0 18px;padding-left:18px">' || mon || '</ul>';
+      body := body || '<h3 style="margin:0 0 6px;font-size:15px">Tomorrow - Monday activities</h3><ul style="margin:0 0 18px;padding-left:18px">' || mon || '</ul>';
     end if;
   end if;
 

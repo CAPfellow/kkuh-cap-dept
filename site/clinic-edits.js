@@ -1,7 +1,7 @@
 /* Dated open/closed changes for one clinic. The weekly pattern stays the regular
    schedule. A change covers its dates only; after the end date the pattern shows
    again. An empty end date means from the start date onward.
-   Keep supabase/functions/slack-hub/rotation.js in step with covering() and isClosed(). */
+   covering() and isClosed() are the same rules the schedule uses. */
 (function (root) {
   'use strict';
 

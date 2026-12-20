@@ -1,10 +1,9 @@
-/* Schedule check (admin only): deterministic preflight and leave impact.
-   The code finds every problem. An optional AI note only explains the list it is given. */
+/* Schedule check (admin only): deterministic preflight and leave impact. */
 (function (root) {
   'use strict';
   const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const ISO = /^\d{4}-\d{2}-\d{2}$/;
-  const st = { result: null, ai: null, aiBusy: false };
+  const st = { result: null };
 
   function addDays(s, n) {
     const d = new Date(s + 'T12:00:00Z');
@@ -107,7 +106,7 @@
     const t = h.todayISO();
     const people = Object.keys(h.MI).map((id) => h.MI[id]).filter((m) => ['resident', 'fellow', 'consultant', 'rotresident', 'rotfellow'].indexOf(m.grp) >= 0 && (h.activeOn(m.id, t) || !m.to || m.to >= t))
       .sort((a, b) => String(a.name).localeCompare(String(b.name)));
-    st.result = null; st.ai = null;
+    st.result = null;
     const body = `
       <div class="row" style="gap:12px"><label>From<input type="date" name="from" value="${esc(wk)}"></label>
         <label>To<input type="date" name="to" value="${esc(addDays(wk, 27))}"></label></div>
@@ -131,11 +130,7 @@
     const list = r.findings.length
       ? `<div class="list joined">${r.findings.map((f) => `<div class="item"><span class="pill ${cls[f.severity]}">${word[f.severity]}</span> ${esc(f.text)}</div>`).join('')}</div>`
       : '<p class="muted">Nothing found.</p>';
-    const canAi = h.S && typeof h.S.aiCall === 'function' && (!h.aiAllowed || h.aiAllowed()) && r.findings.length;
-    const ai = st.ai
-      ? `<div class="note"><b>AI-generated draft</b> (explains the list above; the list is the check)<p>${esc(st.ai.summary || '')}</p>${(st.ai.items || []).map((x) => `<p class="small">• ${esc(x.text)}</p>`).join('')}</div>`
-      : (canAi ? `<p><button type="button" class="btn" data-act="schedcheck" data-op="ai"${st.aiBusy ? ' disabled' : ''}>${st.aiBusy ? 'Asking…' : 'Explain with AI (optional)'}</button></p>` : '');
-    box.innerHTML = head + list + ai;
+    box.innerHTML = head + list;
   }
 
   function runCheck(h) {
@@ -144,28 +139,13 @@
     if (!ISO.test(v.from || '') || !ISO.test(v.to || '') || v.to < v.from) { if (box) box.innerHTML = '<p class="err">Choose a From date on or before the To date.</p>'; return; }
     if (workDays(v.from, v.to).length > 130) { if (box) box.innerHTML = '<p class="err">Check at most six months at a time.</p>'; return; }
     const ctx = ctxOf(h);
-    st.ai = null;
     if (v.member) {
       const li = leaveImpact(ctx, v.member, v.from, v.to);
-      st.result = { member: v.member, from: v.from, to: v.to, findings: li.findings, missed: li.missed, problems: li.problems.length, task: 'explain_leave_impact' };
+      st.result = { member: v.member, from: v.from, to: v.to, findings: li.findings, missed: li.missed, problems: li.problems.length };
     } else {
-      st.result = { from: v.from, to: v.to, findings: preflight(ctx, v.from, v.to), task: 'explain_preflight' };
+      st.result = { from: v.from, to: v.to, findings: preflight(ctx, v.from, v.to) };
     }
     draw(h);
-  }
-
-  async function explain(h) {
-    if (!st.result || st.aiBusy) return;
-    st.aiBusy = true; draw(h);
-    try {
-      const findings = st.result.findings.slice(0, 200).map((f) => ({ kind: f.kind, severity: f.severity, text: f.text, member: f.member, clinic: f.clinic, date: f.date }));
-      const r = await h.S.aiCall(st.result.task, 'schedule', { findings });
-      st.ai = (r && r.output) || { summary: 'No answer.' };
-    } catch (e) {
-      st.ai = { summary: 'The AI note is not available: ' + (e.message || String(e)) };
-    } finally {
-      st.aiBusy = false; draw(h);
-    }
   }
 
   function act(h, el) {
@@ -173,7 +153,6 @@
     const op = el.dataset.op;
     if (op === 'open') return open(h);
     if (op === 'run') return runCheck(h);
-    if (op === 'ai') return explain(h);
     return undefined;
   }
 
