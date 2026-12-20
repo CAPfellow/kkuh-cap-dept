@@ -1,6 +1,5 @@
 /* KKUH CAP Hub — shared application code.
-   Runs on either data store: the Claude shared-page store or the Supabase store.
-   The store file calls DeptApp.start(store) once it is defined. */
+   The Supabase store calls DeptApp.start(store) once it is defined. */
 (function () {
   'use strict';
 
@@ -76,7 +75,8 @@
   const isAdmin = () => ME.role === 'admin';
   const canSubmit = () => isAdmin() || (ME.role === 'resident' && !!ME.memberId);
   const KEPT_ROLES = ['admin', 'resident', 'fellow', 'consultant', 'viewer', 'rotresident', 'rotfellow', 'cliniccoord', 'rescoord', 'chief', 'pending'];
-  const KEPT_RECORD_TYPES = ['case', 'cl', 'consult', 'clinicnew', 'leave', 'topic', 'link'];
+  const KEPT_RECORD_TYPES = ['case', 'cl', 'consult', 'clinicnew', 'leave', 'topic'];
+  const KEPT_CONFIG_KEYS = ['settings', 'clinics', 'fixed', 'rosters', 'orders', 'access', 'clcover', 'fellowTrack', 'reminders', 'email', 'clCountAdjust', 'groupTherapy'];
 
   // Account roles. Consultants and fellows read the department pages and change nothing.
   // Rotators see the clinic schedule and the Monday activities only.
@@ -165,7 +165,6 @@
     clinicnew: { label: 'Clinic new patient', page: 'clinicnew' },
     leave: { label: 'Leave', page: 'leave' },
     topic: { label: 'Presentation topic', page: 'pres' },
-    link: { label: 'Account link', page: 'accounts' },
   };
   const GROUPS = [
     ['consultant', 'Consultants'],
@@ -601,18 +600,8 @@
   function accessNotes() {
     const out = [];
     if (ME.error) out.push(`<div class="note bad">Live updates stopped (${esc(ME.error)}). Reload the page to reconnect.</div>`);
-    if (S.kind === 'claude' && ME.role === 'viewer') {
-      if (!ME.uid) out.push('<div class="note">You can view everything here. Sign in to Claude to submit your own updates.</div>');
-      else if (LS.get('linkDismissed') !== '1') out.push(linkPanel());
-    }
     if (ME.role === 'resident' && !ME.memberId) out.push(`<div class="note warn">Your account isn't connected to a name in the department list yet. Ask ${esc(adminName())} to connect it.</div>`);
     return out.join('');
-  }
-  function linkPanel() {
-    const mine = (D.subs || []).find((s) => s.type === 'link' && s.status === 'pending');
-    if (mine) return `<div class="note">You asked to be connected as <b>${esc(mname(mine.memberId))}</b>. ${esc(adminName())} will confirm it soon.</div>`;
-    const opts = sortMembers((D.members || []).filter((m) => m.grp !== 'consultant' && !m.uid).map((m) => m.id));
-    return `<section class="panel"><h2>Are you a resident or fellow here?</h2><p class="muted small" style="margin:0 0 10px">Pick your name so you can log your own cases, consultations and leave. ${esc(adminName())} confirms it once.</p><form class="row" data-form="link"><label class="sr" for="linkpick">Your name</label><select id="linkpick" class="inp" name="memberId" required><option value="">Choose your name…</option>${opts.map((id) => `<option value="${id}">${esc(MI[id].name)} (${esc(MI[id].level || '')})</option>`).join('')}</select><button class="btn primary" type="submit">Connect me</button><button class="btn ghost" type="button" data-act="link-dismiss">I'm only viewing</button></form></section>`;
   }
 
   // ================================================================ shell
@@ -669,7 +658,7 @@
   }
   function shell(body) {
     const pend = isAdmin() ? pendingAll().length : 0;
-    const myPend = !isAdmin() ? (D.subs || []).filter((s) => s.status === 'pending').length : 0;
+    const myPend = !isAdmin() ? (D.subs || []).filter((s) => s.status === 'pending' && KEPT_RECORD_TYPES.indexOf(s.type) >= 0).length : 0;
     const assignedDue = (typeof assignedForMe === 'function') ? assignedForMe().length : 0;
     const countFor = (id) => (id === 'approvals' && pend) || (id === 'mine' && myPend) || (id === 'home' && (pendingTasks().length + clinicNotices().length + assignedDue)) || 0;
     const pageBtn = (id, label) => {
@@ -1083,7 +1072,7 @@
     return `<section class="panel home-clinics"><h2>${label}'s clinics <span class="muted">${esc(fmtLong(d))}${holidayOn(d) ? ' · ' + esc(holidayOn(d).label) : ''}</span>${btn('go', 'Full week', 'data-page="schedule"', 'sm')}</h2><div class="grid2">${slots}</div></section>`;
   }
   function mySubsPanel(limit) {
-    const mine = (D.subs || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    const mine = (D.subs || []).filter((s) => KEPT_RECORD_TYPES.indexOf(s.type) >= 0).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
     const list = limit ? mine.slice(0, limit) : mine;
     return `<section class="panel"><h2>My submissions <span class="muted">${mine.filter((s) => s.status === 'pending').length} pending</span>${limit && mine.length > limit ? btn('go', 'See all', 'data-page="mine"', 'sm ghost') : ''}</h2>${list.length ? `<div class="list">${list.map(subItem).join('')}</div>` : emptyBox('Nothing sent yet', 'Use the buttons above or the section pages to log your work.')}</section>`;
   }
@@ -1107,7 +1096,6 @@
       case 'clinicnew': return `${esc(clinicLabelKey(s.clinic))} · ${when(s.date)} · saw a new patient: <b>${esc(s.saw)}</b>`;
       case 'leave': return `${when(s.from)} – ${when(s.to)} · ${workdays(s.from, s.to)} working day${workdays(s.from, s.to) === 1 ? '' : 's'} · ${esc(s.leaveType || '')}${s.notes ? ' · ' + esc(s.notes) : ''}`;
       case 'topic': { const p = (D.pres || []).find((x) => x.id === s.presId); return `${p ? when(p.date) : ''} · “${esc(s.topic)}”`; }
-      case 'link': return `Connect this account as <b>${esc(mname(s.memberId))}</b>`;
       default: return '';
     }
   }
@@ -2095,7 +2083,6 @@
     }
     if (s.type === 'consult' && s.initials && recs('consult').some((r) => r.initials === s.initials && r.date === s.date && r.id !== s.id)) w.push('These initials are already recorded for this date');
     if (s.type === 'case' && s.initials && recs('case').some((r) => r.initials === s.initials && r.date === s.date && r.id !== s.id)) w.push('These initials are already recorded for this date');
-    if (s.type === 'link') { const m = MI[s.memberId]; if (m && m.uid && m.uid !== s.uid) w.push('This name is already connected to another account'); }
     return w;
   }
   function pageApprovals() {
@@ -2103,25 +2090,13 @@
     const done = (D.subs || []).filter((s) => s.status !== 'pending' && KEPT_RECORD_TYPES.indexOf(s.type) >= 0).sort((a, b) => String(b.decidedAt || b.at).localeCompare(String(a.decidedAt || a.at))).slice(0, 25);
     const tools = pend.length > 1 ? btn('approve-all', `Approve all ${pend.length}`, '', 'ok') : '';
     let html = head('Approvals', 'Updates from residents wait here until you approve them. Approved items count straight away.', tools);
-    const uids = [...new Set(pend.filter((s) => s.type === 'link').map((s) => s.uid))];
-    if (S.kind === 'claude' && uids.length) wantProfiles(uids);
     html += `<section class="panel"><h2>Waiting <span class="muted">${pend.length}</span></h2>${pend.length ? `<div class="list">${pend.map((s) => {
       const w = warningsFor(s);
-      const who = s.type === 'link' ? `<div class="small muted">Account: ${esc(profName(s.uid))}</div>` : '';
-      return `<div class="item ${w.length ? 'warn' : ''}"><div class="main"><div><b>${esc(TYPES[s.type] ? TYPES[s.type].label : s.type)}</b> · ${whoHTML(s.memberId)}</div><div class="small">${subSummary(s)}</div>${who}<div class="small muted">Sent ${esc(fmtStamp(s.at))}</div>${w.map((x) => `<div class="small" style="color:var(--warn)">⚠ ${esc(x)}</div>`).join('')}</div><div class="side">${btn('approve', 'Approve', `data-id="${esc(s.id)}"`, 'ok sm')}${btn('reject', 'Not approve', `data-id="${esc(s.id)}"`, 'danger sm')}</div></div>`;
+      return `<div class="item ${w.length ? 'warn' : ''}"><div class="main"><div><b>${esc(TYPES[s.type] ? TYPES[s.type].label : s.type)}</b> · ${whoHTML(s.memberId)}</div><div class="small">${subSummary(s)}</div><div class="small muted">Sent ${esc(fmtStamp(s.at))}</div>${w.map((x) => `<div class="small" style="color:var(--warn)">⚠ ${esc(x)}</div>`).join('')}</div><div class="side">${btn('approve', 'Approve', `data-id="${esc(s.id)}"`, 'ok sm')}${btn('reject', 'Not approve', `data-id="${esc(s.id)}"`, 'danger sm')}</div></div>`;
     }).join('')}</div>` : emptyBox('All caught up', 'New submissions appear here.')}</section>`;
     if (done.length) html += `<section class="panel"><h2>Recently decided</h2><div class="list">${done.map((s) => `<div class="item"><div class="main"><div><b>${esc(TYPES[s.type] ? TYPES[s.type].label : s.type)}</b> · ${whoHTML(s.memberId)}</div><div class="small">${subSummary(s)}</div>${s.note ? `<div class="small muted">Note: ${esc(s.note)}</div>` : ''}</div><div class="side">${pill(s.status)}</div></div>`).join('')}</div></section>`;
     return html;
   }
-  function wantProfiles(uids) {
-    const need = uids.filter((u) => u && !UI.profiles[u] && !UI.profLoading[u]);
-    if (!need.length || !S.profiles) return;
-    need.forEach((u) => { UI.profLoading[u] = true; });
-    S.profiles(need).then((ps) => { Object.assign(UI.profiles, ps || {}); scheduleRender(); }).catch(() => {});
-  }
-  const profName = (uid) => { const p = UI.profiles[uid]; if (!p) return 'loading…'; return [p.name, p.email].filter(Boolean).join(' · ') || 'name hidden by Claude'; };
-
-
   // ---------------------------------------------------------------- accounts
   function pageTitle(id) {
     if (id === 'home') return 'Home';
@@ -2261,24 +2236,15 @@
     });
   }
   function pageAccounts() {
-    if (S.kind === 'claude') {
-      const linked = sortMembers((D.members || []).filter((m) => m.uid).map((m) => m.id));
-      wantProfiles(linked.map((id) => MI[id].uid));
-      let html = head('Accounts', 'Who can do what on this page.');
-      html += `<section class="panel"><h2>How access works here</h2><div class="stack small"><div>Share this page from Claude's share menu and choose a level for each person:</div><div><b>Editor</b> for residents and fellows who log their own work. They can only change their own submissions; everything waits for your approval.</div><div><b>Viewer</b> for consultants and anyone who only needs to look.</div><div>Don't turn on the public link: it switches Editors invited by email down to view-only.</div><div>The first time a resident opens the page, they pick their name; you confirm it under Approvals.</div></div></section>`;
-      html += `<section class="panel"><h2>Connected accounts <span class="muted">${linked.length}</span></h2>${linked.length ? `<div class="tw"><table class="t"><thead><tr><th>Department name</th><th>Claude account</th><th></th></tr></thead><tbody>${linked.map((id) => `<tr><td>${whoHTML(id)}</td><td class="small">${esc(profName(MI[id].uid))}</td><td class="acts">${btn('unlink', 'Disconnect', `data-id="${esc(id)}"`, 'sm danger')}</td></tr>`).join('')}</tbody></table></div>` : emptyBox('No one connected yet', 'Residents connect themselves the first time they open the page.')}</section>`;
-      return html;
-    }
     const accts = (D.accounts || []).slice().sort((a, b) => (a.role === 'pending' ? 0 : 1) - (b.role === 'pending' ? 0 : 1) || String(a.email).localeCompare(String(b.email)));
     const opts = sortMembers((D.members || []).map((m) => m.id));
     let html = head('Accounts', 'Everyone who created an account. New accounts wait as “Waiting” until you give them a role.', btn('access-toggle', UI.access ? 'Hide access' : 'Check access', '', 'primary'));
     if (UI.access) html += accessPanel();
     html += `<section class="panel"><h2>Roles</h2><div class="stack small"><div><b>Admin</b> — approves updates and edits schedules, rosters and the department list.</div><div><b>Resident</b> — psychiatry R3/R4. Logs their own cases, consultations, clinic new patients and leave. Each one waits for your approval.</div><div><b>Fellow</b> — reads the department pages. Give them their department name so fellow tracking can name them.</div><div><b>Consultant</b> — reads the department pages.</div><div><b>Rotating resident</b> and <b>Rotating fellow</b> — the clinic schedule and the Monday activities. Records and leave stay closed.</div><div><b>Clinic coordinator</b> — the clinic schedule, who is receiving the consultation calls, and the monthly CL counts.</div><div><b>Resident coordinator</b> — the clinic schedule, the Monday activities, the consultation-call weeks, and each resident’s leave days.</div><div><b>Chief resident</b> — the clinic schedule and the Monday activities.</div><div><b>Viewer</b> — anyone else who only needs to look.</div><div><b>Waiting</b> — a new account with no access yet.</div></div></section>`;
     html += accts.length ? `<div class="tw"><table class="t"><thead><tr><th>Email</th><th>Asked to be</th><th>Role</th><th>Department name</th><th></th></tr></thead><tbody>${accts.map((a) => {
-      const switches = '';
       const shownRole = KEPT_ROLES.indexOf(a.role) >= 0 ? a.role : 'pending';
       const nameCell = `<select class="inp" id="mem-${esc(a.user_id)}" aria-label="Department name"><option value="">—</option>${opts.map((id) => `<option value="${esc(id)}" ${(a.member_id || a.requested_member) === id ? 'selected' : ''}>${esc(MI[id].name)}</option>`).join('')}</select>`;
-      return `<tr><td class="small">${esc(a.email || '')}${a.user_id === ME.uid ? ' <span class="pill info">you</span>' : ''}${switches}</td><td class="small">${a.requested_member ? esc(mname(a.requested_member)) : '<span class="muted">—</span>'}</td><td><select class="inp" id="role-${esc(a.user_id)}" aria-label="Role">${ROLE_OPTS.map(([v, l]) => `<option value="${esc(v)}" ${shownRole === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></td><td>${nameCell}</td><td class="acts">${btn('acct-save', 'Save', `data-uid="${esc(a.user_id)}"`, 'sm primary')}${accountDeleteBtn(a)}</td></tr>`;
+      return `<tr><td class="small">${esc(a.email || '')}${a.user_id === ME.uid ? ' <span class="pill info">you</span>' : ''}</td><td class="small">${a.requested_member ? esc(mname(a.requested_member)) : '<span class="muted">—</span>'}</td><td><select class="inp" id="role-${esc(a.user_id)}" aria-label="Role">${ROLE_OPTS.map(([v, l]) => `<option value="${esc(v)}" ${shownRole === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></td><td>${nameCell}</td><td class="acts">${btn('acct-save', 'Save', `data-uid="${esc(a.user_id)}"`, 'sm primary')}${accountDeleteBtn(a)}</td></tr>`;
     }).join('')}</tbody></table></div>` : emptyBox('No accounts yet', 'People appear here after they create an account on the sign-in page.');
     return html;
   }
@@ -2380,8 +2346,6 @@
   function noAccessView() {
     const r = ME.reason;
     const msg = {
-      runtime: 'Open this page inside Claude (claude.ai or the Claude app) to use it.',
-      db: 'Sign in to Claude with the email this page was shared with, then reload.',
       config: 'This website is not connected to its database yet. Put your Supabase project URL and anon key in config.js (see the setup guide).',
     }[r] || 'This page could not connect to its data. Reload to try again.';
     return `<div class="center"><div class="card"><h1>Can't open the department hub</h1><p style="margin:0">${esc(msg)}</p></div></div>`;
@@ -2452,16 +2416,17 @@
 
   function okPhone(p) { return !p || /^[0-9+() ./-]{7,24}$/.test(p); }
   function openEntryForm(type, rec, ctx = {}) {
-    if (!canSubmit()) { toast(S.kind === 'claude' ? 'Connect your account first (Home page).' : 'Your account cannot submit yet.', true); return; }
+    if (!canSubmit()) { toast('Your account cannot submit yet.', true); return; }
     const today = todayISO();
     const editing = !!rec;
     const sendLabel = isAdmin() ? 'Save' : 'Send for approval';
     const intro = isAdmin() ? '' : `This waits for ${adminName()}'s approval.`;
     if (type === 'pick') {
-      const types = ['case', 'cl', 'consult', 'clinicnew', 'leave'].filter((t) => canSee(TYPES[t].page));
+      const types = ['case', 'cl', 'consult', 'clinicnew', 'leave'].filter((t) => t === 'cl' ? canAddClCase() : canSee(TYPES[t].page));
       openModal('Log something', types.length ? `<div class="row">${types.map((t) => btn('add', esc(TYPES[t].label), `data-type="${t}"`)).join('')}</div>` : '<p class="muted">Nothing on your account can be logged from here.</p>', {});
       return;
     }
+    if (type === 'cl' && !canAddClCase()) { toast('Only the admin can add a CL case.', true); return; }
     if (TYPES[type] && !isAdmin() && !canSee(TYPES[type].page)) { toast('That page is closed on your account.', true); return; }
     if (type === 'case') {
       const dates = rec ? caseDates(rec) : [today];
@@ -3176,7 +3141,7 @@
     const code = e && e.code;
     const msg = String((e && e.message) || e || '');
     if (code === 'invalid_argument' || /row-level security|permission denied|not authori[sz]ed|42501|violates/i.test(msg)) {
-      return S.kind === 'claude' ? `Your access to this page is view-only. Ask ${adminName()} to share it with you as an Editor.` : `Your account can't save this. Ask ${adminName()} to check your role.`;
+      return `Your account can't save this. Ask ${adminName()} to check your role.`;
     }
     if (code === 'quota_exceeded') return 'The shared storage is full. Export the records in Settings and remove old ones.';
     if (code === 'resource_exhausted' || code === 'rate_limited') return 'Too many changes at once. Wait a few seconds and try again.';
@@ -3567,8 +3532,6 @@
       if (!p) return;
       openModal('Presentation topic', F.text('topic', `Topic for ${fmtDY(p.date)}`, p.topic || '', { req: true }), { intro: `This waits for ${adminName()}'s approval.`, submitLabel: 'Send for approval', onSubmit: async (v) => { await S.submit({ id: uuid(), type: 'topic', memberId: ME.memberId, presId: p.id, date: p.date, topic: v.topic }); return 'Topic sent for approval'; } });
     },
-    'link-dismiss': () => { LS.set('linkDismissed', '1'); render(); },
-    unlink: (el) => { const m = MI[el.dataset.id]; if (m) confirmBox(`Disconnect ${esc(m.name)}?`, 'Their Claude account will no longer submit as this person.', 'Disconnect', () => S.unlink(m.id)); },
     'acct-save': (el) => {
       const uid = el.dataset.uid;
       const role = document.getElementById('role-' + uid).value;
@@ -3615,7 +3578,13 @@
     'holiday-add': () => openModal('Add holiday', F.date('date', 'Date', todayISO(), { req: true }) + F.text('label', 'Name', '', { req: true, ph: 'e.g. Eid al-Fitr' }), { submitLabel: 'Add', onSubmit: async (v) => { const st = ST(); const h = (st.holidays || []).filter((x) => x.date !== v.date).concat([{ date: v.date, label: v.label }]); await S.saveCfg({ settings: Object.assign({}, st, { holidays: h }) }); return 'Holiday added'; } }),
     'holiday-del': (el) => { const st = ST(); run(async () => { await S.saveCfg({ settings: Object.assign({}, st, { holidays: (st.holidays || []).filter((h) => h.date !== el.dataset.date) }) }); return 'Holiday removed'; }); },
     'export-csv': () => run(async () => { await S.saveFile(`department-records-${todayISO()}.csv`, recordsCSV()); return 'Export ready'; }),
-    'export-json': () => run(async () => { await S.saveFile(`department-backup-${todayISO()}.json`, JSON.stringify({ exported: new Date().toISOString(), members: D.members, cfg: D.cfg, periods: D.periods, clinicEdits: D.clinicEdits || [], oncall: D.oncall, pres: D.pres, rec: D.rec }, null, 1)); return 'Backup ready'; }),
+    'export-json': () => run(async () => {
+      const cfgOut = {};
+      KEPT_CONFIG_KEYS.forEach((key) => { if (D.cfg && Object.prototype.hasOwnProperty.call(D.cfg, key)) cfgOut[key] = D.cfg[key]; });
+      const recOut = (D.rec || []).filter((r) => KEPT_RECORD_TYPES.indexOf(r.type) >= 0);
+      await S.saveFile(`department-backup-${todayISO()}.json`, JSON.stringify({ exported: new Date().toISOString(), members: D.members, cfg: cfgOut, periods: D.periods, clinicEdits: D.clinicEdits || [], oncall: D.oncall, pres: D.pres, rec: recOut }, null, 1));
+      return 'Backup ready';
+    }),
     signout: () => run(async () => { await S.signOut(); }),
     'delete-own': () => openDeleteAccount(ME.uid, 'your account'),
     'delete-account': (el) => openDeleteAccount(el.dataset.uid, el.dataset.who || 'this account'),
@@ -3624,7 +3593,7 @@
   };
   function recordsCSV() {
     const cols = ['type', 'date', 'from', 'to', 'resident', 'level', 'clinic', 'answer', 'leave type', 'details / notes',
-      'age', 'ward', 'referral', 'diagnosis', 'medications', 'plan', 'initials', 'dates', 'team', 'CL count'];
+      'age', 'ward', 'referral', 'diagnosis', 'medications', 'plan', 'initials', 'dates', 'team', 'Category / count'];
     const q = (v) => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const rows = (D.rec || []).filter((r) => KEPT_RECORD_TYPES.indexOf(r.type) >= 0).slice().sort((a, b) => String(a.date || a.from).localeCompare(String(b.date || b.from))).map((r) => [
       TYPES[r.type] ? TYPES[r.type].label : r.type, r.date || '', r.from || '', r.to || '', mname(r.memberId), (MI[r.memberId] || {}).level || '',
@@ -3723,7 +3692,6 @@
     e.preventDefault();
     const v = formValues(form);
     if (kind === 'fellow-setup') { run(async () => fellowModule().saveSetup(fellowHost(), v)); return; }
-    if (kind === 'link') { if (v.memberId) run(async () => { await S.submit({ id: uuid(), type: 'link', memberId: v.memberId }); return `Sent — ${adminName()} will confirm it`; }); return; }
     if (kind === 'request') { run(async () => { await S.requestMember(v.memberId); return 'Sent to the admin'; }); return; }
     if (kind === 'auth') {
       const errEl = document.getElementById('autherr');

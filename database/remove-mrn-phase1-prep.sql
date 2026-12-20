@@ -3,6 +3,7 @@
 -- Idempotent. Safe to run more than once.
 -- Not applied to production by this change. Run only with the owner's approval.
 -- Pure ASCII.
+-- Leave Active pages config keys in place until Phase 2, after the new client is live.
 
 begin;
 
@@ -50,8 +51,5 @@ update public.records r
    set data = pg_temp.strip_patient_keys(r.data)
  where r.data is not null
    and r.data is distinct from pg_temp.strip_patient_keys(r.data);
-
-delete from public.config
- where key in ('activePages', 'activePagesMine', 'activePagesSplit', 'pagesSplit');
 
 commit;

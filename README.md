@@ -43,11 +43,11 @@ Patient record numbers are not collected or shown. Cases, consultations, and fel
 
 Identifier cleanup is two migrations, and neither has been applied to production. Run them in this order:
 
-1. `database/remove-mrn-phase1-prep.sql` **before** this site is deployed. It drops the CHECK constraints on `fellow_consult.mrn3` and `fellow_report.mrn` so an empty default is valid for both the old and new clients, strips identifier keys from `records.data` including nested objects, and deletes leftover Active pages config rows.
+1. `database/remove-mrn-phase1-prep.sql` **before** this site is deployed. It drops the CHECK constraints on `fellow_consult.mrn3` and `fellow_report.mrn` so an empty default is valid for both the old and new clients, and strips identifier keys from `records.data` including nested objects. It leaves the Active pages config keys in place until the new client is live.
 2. Merge and deploy this site.
-3. `database/remove-mrn-phase2-drop.sql` **after** the deploy. It drops `fellow_consult.mrn3` and `fellow_report.mrn`.
+3. `database/remove-mrn-phase2-drop.sql` **after** the deploy. It repeats the identifier-key strip so a row saved by an old browser tab between Phase 1 and deploy is also cleaned, drops `fellow_consult.mrn3` and `fellow_report.mrn`, and deletes leftover Active pages config rows.
 
-Do not drop those columns before the new site is live, and do not deploy the new site before Phase 1. The rollback restores the two columns and their CHECK constraints. Stripped JSON values are not recoverable.
+Do not drop those columns before the new site is live, and do not deploy the new site before Phase 1. The rollback restores the two columns and their CHECK constraints as `NOT VALID`, so it still succeeds if new-client rows already have an empty default. Stripped JSON values are not recoverable.
 
 ### Day 5 copy
 
@@ -61,7 +61,7 @@ Copy these. Do **not** copy `auth.users` or `profiles` (people register again).
 |---|---|
 | `members` | Department list |
 | `config` keys `settings`, `clinics`, `fixed`, `rosters`, `orders`, `access`, `clcover`, `fellowTrack`, `reminders`, `email`, `clCountAdjust`, `groupTherapy` | `clCountAdjust` is required (Monthly CL Counts). `groupTherapy` is required (Clinic Schedule holds). Group therapy has no table of its own; the rows are this config value. Do not copy Active pages keys. |
-| `records` where `type` is `case`, `consult`, `clinicnew`, `leave`, `topic`, or `cl` | Include `cl` (Monthly CL Counts). Do not copy `report`, `excuse`, or `cosign`. After Phase 1, identifier keys are gone from `data`. |
+| `records` where `type` is `case`, `consult`, `clinicnew`, `leave`, `topic`, or `cl` | Include `cl` (Monthly CL Counts). Do not copy `report`, `excuse`, or `cosign`. After Phase 2, identifier keys are gone from `data`. |
 | `oncall`, `periods`, `presentations`, `pres_swap_log`, `clinic_edits` | Schedule and Monday activities |
 | `fellow_leave`, `fellow_consult`, `fellow_report` | Fellow tracking |
 | `training_services`, `training_service_providers`, `provider_sessions`, `resident_service_visits` | Service visit |

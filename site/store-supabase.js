@@ -119,9 +119,9 @@
     const prof = must(await sb.from('profiles').select('*').eq('user_id', session.user.id).maybeSingle());
     if (stale()) return false;
     const storedRole = (prof && prof.role) || 'pending';
-    const dropped = storedRole === 'pa' || storedRole === 'trainee' || storedRole === 'allied' || storedRole === 'nurse';
-    const role = dropped ? 'pending' : storedRole;
-    S.me = { ready: true, uid: session.user.id, email: session.user.email, role, memberId: (prof && prof.member_id) || null, requested: (prof && prof.requested_member) || null, requestedAs: (prof && prof.requested_as) || null, accessAdd: (prof && prof.access_add) || [], accessRemove: (prof && prof.access_remove) || [] };
+    const KEPT_ROLES = ['admin', 'resident', 'fellow', 'consultant', 'viewer', 'rotresident', 'rotfellow', 'cliniccoord', 'rescoord', 'chief', 'pending'];
+    const role = KEPT_ROLES.includes(storedRole) ? storedRole : 'pending';
+    S.me = { ready: true, uid: session.user.id, email: session.user.email, role, memberId: (prof && prof.member_id) || null, requested: (prof && prof.requested_member) || null, accessAdd: (prof && prof.access_add) || [], accessRemove: (prof && prof.access_remove) || [] };
     if (prof && prof.locked) {
       S.me.role = 'locked';
       if (!stale()) S.data = empty();

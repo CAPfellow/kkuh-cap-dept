@@ -2,6 +2,8 @@
 -- Applies database/dept/schema.sql, then restores the live identifier columns
 -- so the test matches production before Phase 1.
 -- Uses synthetic uuid rows only. Runs Phase 1 and Phase 2 twice.
+-- Also exercises rollback after deploy and before Phase 2, when new-client
+-- rows have empty identifier defaults.
 -- Pure ASCII.
 
 \set ON_ERROR_STOP on
@@ -134,20 +136,63 @@ begin
   insert into public.fellow_report (id, member_id, case_date, notes) values
     ('22222222-2222-4222-8222-222222222204', 'm-syn-1', '2027-01-07', 'phase1');
 
-  if exists (
+  if not exists (
     select 1 from public.config
      where key in ('activePages', 'activePagesMine', 'activePagesSplit', 'pagesSplit')
   ) then
-    raise exception 'removed config keys are still present after phase 1';
+    raise exception 'phase 1 removed Active pages config before deploy';
   end if;
 end
 $phase1$;
+
+-- Post-deploy, pre-Phase-2 rollback: new-client rows have ''.
+\i database/remove-mrn-and-cleanup.rollback.sql
+
+do $rollback$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+     where table_schema = 'public' and table_name = 'fellow_consult' and column_name = 'mrn3'
+  ) then
+    raise exception 'rollback did not restore fellow_consult.mrn3';
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'fellow_consult_mrn3' and convalidated = false
+  ) then
+    raise exception 'rollback did not restore fellow_consult_mrn3 as NOT VALID';
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'fellow_report_mrn' and convalidated = false
+  ) then
+    raise exception 'rollback did not restore fellow_report_mrn as NOT VALID';
+  end if;
+end
+$rollback$;
+
+-- Return to the post-deploy, pre-Phase-2 state, then simulate an old tab write.
+alter table public.fellow_consult drop constraint if exists fellow_consult_mrn3;
+alter table public.fellow_report drop constraint if exists fellow_report_mrn;
+
+insert into public.records (id, type, status, member_id, data) values
+  ('11111111-1111-4111-8111-111111111104', 'case', 'approved', 'm-syn-1',
+   '{"initials":"I.J.","mrn":"SYN-3003","clinic":"demo","notes":"old tab"}'::jsonb);
 
 \i database/remove-mrn-phase2-drop.sql
 \i database/remove-mrn-phase2-drop.sql
 
 do $phase2$
+declare
+  leftover int;
 begin
+  select count(*) into leftover
+    from public.records r
+   where r.data::text ~* '"(mrn|mrn3|patient|patient_id|national_id|iqama|file_no|file_num|hosp_id|medical_record)"';
+  if leftover <> 0 then
+    raise exception 'identifier keys remain after phase 2: %', leftover;
+  end if;
+
   if exists (
     select 1 from information_schema.columns
      where table_schema = 'public' and table_name = 'fellow_consult' and column_name = 'mrn3'
@@ -160,6 +205,13 @@ begin
      where table_schema = 'public' and table_name = 'fellow_report' and column_name = 'mrn'
   ) then
     raise exception 'fellow_report.mrn is still present after phase 2';
+  end if;
+
+  if exists (
+    select 1 from public.config
+     where key in ('activePages', 'activePagesMine', 'activePagesSplit', 'pagesSplit')
+  ) then
+    raise exception 'removed config keys are still present after phase 2';
   end if;
 end
 $phase2$;

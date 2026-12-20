@@ -29,7 +29,6 @@
   ];
 
   function grantKey(page) {
-    // Monthly CL Counts is its own page. It does not open CL case rows.
     return page;
   }
 
@@ -37,8 +36,7 @@
     var key = grantKey(page);
     if (key === 'home') return 'home';
     if (ADMIN_ONLY.indexOf(key) >= 0) return 'admin';
-    if (DATABASE.indexOf(key) >= 0) return 'database';
-    return 'menu';
+    return 'database';
   }
 
   function lockLabel(page) {
@@ -46,7 +44,7 @@
     if (kind === 'home') return 'Home stays open';
     if (kind === 'database') return 'Locked in database';
     if (kind === 'admin') return 'Admin only';
-    return 'Menu only';
+    return 'Locked in database';
   }
 
   function lockNote(page) {
@@ -67,14 +65,12 @@
     if (key === 'fellowconsult') return 'Closing this page blocks fellow consultation cases. Resident consultations stay on their own page.';
     if (key === 'fellowreport') return 'Closing this page blocks fellow medical-report cases.';
     if (key === 'fellowscreen') return 'Closing this page blocks the screening clinic week. The saved plan stays readable on any other fellow page that is still open.';
-    if (DATABASE.indexOf(key) >= 0) return 'Closing this page blocks its rows.';
-    return 'Closing this page hides it in the menu. The rows stay readable.';
+    return 'Closing this page blocks its rows.';
   }
 
   function lockEmpty(page) {
     var kind = lockKind(page);
     if (kind === 'home') return 'Home stays open for every account.';
-    if (kind === 'menu') return 'Nobody with an account has this in the menu.';
     return 'Nobody with an account can open this page.';
   }
 
