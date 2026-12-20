@@ -3402,13 +3402,14 @@
       allied_week: 'Allied weekly summary',
       supervisor_30: 'Supervisor reminder, 30 days',
       supervisor_14: 'Supervisor reminder, 14 days',
+      consultant_week: 'Consultant weekly clinics',
     }[kind] || kind || '';
   }
   function reminderPanel() {
     const on = reminderTestOn();
     const rows = (D.reminderLog || []).slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 20);
     const status = on
-      ? 'Test mode is on. The allied summary and the supervisor reminders go only to the admin sign-in email. The subject starts with [TEST], and the message names the person who would have received it.'
+      ? 'Test mode is on. The allied summary, the supervisor reminders, and the consultant clinic schedule go only to the admin sign-in email. The subject starts with [TEST], and the message names the person who would have received it.'
       : 'Test mode is off. Those emails go to the person they are for. They are sent only while the email switch is on.';
     const button = on
       ? btn('reminder-test', 'Turn test mode off', 'data-on="0"', 'sm')
@@ -3419,7 +3420,7 @@
     else {
       log = `<div class="tw"><table class="t"><thead><tr><th>When</th><th>What</th><th>Status</th><th>Intended</th><th>Note</th></tr></thead><tbody>${rows.map((r) => `<tr><td class="num small">${esc(fmtStamp(r.at))}</td><td class="small">${esc(reminderKindLabel(r.kind))}</td><td class="small">${esc(r.status || '')}</td><td class="small">${esc(r.recipient || '—')}</td><td class="small">${esc(r.note || '')}</td></tr>`).join('')}</tbody></table></div>`;
     }
-    return `<section class="panel"><h2>Reminder emails ${button}</h2><p style="margin:0">${status}</p><p class="small muted" style="margin:8px 0 0">The allied-health summary is sent on Sunday at 7:00 in the morning, Riyadh time, and lists the following week, from the next Sunday through Thursday. Supervisor reminders are sent every day at 7:00 in the morning, Riyadh time, 30 days and 14 days before a resident presentation.</p>${log}</section>`;
+    return `<section class="panel"><h2>Reminder emails ${button}</h2><p style="margin:0">${status}</p><p class="small muted" style="margin:8px 0 0">The consultant clinic schedule is sent on Sunday at 6:00 in the morning, Riyadh time, and lists that week, from that Sunday through Thursday. The allied-health summary is sent on Sunday at 7:00 in the morning, Riyadh time, and lists the following week, from the next Sunday through Thursday. Supervisor reminders are sent every day at 7:00 in the morning, Riyadh time, 30 days and 14 days before a resident presentation.</p>${log}</section>`;
   }
   function pageSettings() {
     const st = ST();
