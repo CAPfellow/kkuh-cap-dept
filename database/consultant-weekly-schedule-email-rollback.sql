@@ -51,6 +51,6 @@ $kind$;
 
 alter table public.reminder_sent
   add constraint reminder_sent_kind_check
-  check (kind in ('allied_week', 'supervisor_30', 'supervisor_14'));
+  check (kind in ('allied_week', 'supervisor_30', 'supervisor_14', 'resident_30', 'resident_14'));
 
 commit;

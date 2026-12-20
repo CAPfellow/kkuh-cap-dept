@@ -925,6 +925,27 @@
       },
     });
   }
+  function homeTopicReminder() {
+    const lib = window.PresTopicReminder;
+    if (!lib || !ME.memberId) return '';
+    const today = presToday();
+    const due = lib.dueTopicReminders(D.pres, { today, memberId: ME.memberId, role: ME.role });
+    if (!due.length) return '';
+    const pending = subsOf('topic', 'pending');
+    const rows = due.map((p) => {
+      const wait = pending.find((s) => s.presId === p.id);
+      const when = p.date === today ? 'today' : fmtLong(p.date);
+      const detail = wait
+        ? `You are presenting ${when}. Your topic is waiting for ${adminName()}'s approval.`
+        : `You are presenting ${when}. Add the topic of your presentation.`;
+      const add = !wait && canSubmit() && ownsPres(p) && p.date >= today
+        ? btn('topic', 'Add my topic', `data-id="${esc(p.id)}"`, 'sm primary')
+        : '';
+      const open = canSee('pres') ? btn('go', 'Monday activities', 'data-page="pres"', 'sm') : '';
+      return `<div class="item warn"><div class="main"><div><b>${esc(presKind(p.kind))}</b> · ${esc(fmtLong(p.date))}</div><div class="small">${esc(detail)}</div></div><div class="side">${add}${open}</div></div>`;
+    }).join('');
+    return `<section class="panel"><h2>Presentation topic ${countPill(due.length)}</h2><div class="note warn" role="status">Your upcoming presentation still has no topic. Add it here so the programme can show it.</div><div class="list" style="margin-top:10px">${rows}</div></section>`;
+  }
   function pendingTasks() {
     const items = [];
     if (isAdmin()) {
@@ -974,10 +995,12 @@
     if (UI.denied) out.push(`<div class="note warn" role="alert"><b>You can’t open ${esc(pageLabel(UI.denied))}.</b> Your account doesn’t include that page. ${isAdmin() ? '' : `Ask ${esc(adminName())} if you need it.`}</div>`);
     if (!(D.members || []).length && !periods().length) {
       out.push(assignedHomeSection());
+      out.push(homeTopicReminder());
       out.push(emptyBox('Nothing here yet', isAdmin() ? 'Start on the Department page: add consultants, fellows and residents, then the monthly rosters and the clinic schedule.' : 'The admin has not added the department data yet.'));
       return out.join('');
     }
     out.push(assignedHomeSection());
+    out.push(homeTopicReminder());
     if (window.ScheduleSend) out.push(ScheduleSend.inboxPanel(ssHost()));
     const tasks = pendingTasks();
     const notices = clinicNotices();
@@ -2260,6 +2283,8 @@
       allied_week: 'Allied weekly summary',
       supervisor_30: 'Supervisor reminder, 30 days',
       supervisor_14: 'Supervisor reminder, 14 days',
+      resident_30: 'Resident reminder, 30 days',
+      resident_14: 'Resident reminder, 14 days',
       consultant_week: 'Consultant weekly clinics',
     }[kind] || kind || '';
   }
@@ -2267,7 +2292,7 @@
     const on = reminderTestOn();
     const rows = (D.reminderLog || []).slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 20);
     const status = on
-      ? 'Test mode is on. The allied summary, the supervisor reminders, and the consultant clinic schedule go only to the admin sign-in email. The subject starts with [TEST], and the message names the person who would have received it.'
+      ? 'Test mode is on. The allied summary, the presentation reminders, and the consultant clinic schedule go only to the admin sign-in email. The subject starts with [TEST], and the message names the person who would have received it.'
       : 'Test mode is off. Those emails go to the person they are for. They are sent only while the email switch is on.';
     const button = on
       ? btn('reminder-test', 'Turn test mode off', 'data-on="0"', 'sm')
@@ -2278,7 +2303,7 @@
     else {
       log = `<div class="tw"><table class="t"><thead><tr><th>When</th><th>What</th><th>Status</th><th>Intended</th><th>Note</th></tr></thead><tbody>${rows.map((r) => `<tr><td class="num small">${esc(fmtStamp(r.at))}</td><td class="small">${esc(reminderKindLabel(r.kind))}</td><td class="small">${esc(r.status || '')}</td><td class="small">${esc(r.recipient || '—')}</td><td class="small">${esc(r.note || '')}</td></tr>`).join('')}</tbody></table></div>`;
     }
-    return `<section class="panel"><h2>Reminder emails ${button}</h2><p style="margin:0">${status}</p><p class="small muted" style="margin:8px 0 0">The consultant clinic schedule is sent on Sunday at 6:00 in the morning, Riyadh time, and lists that week, from that Sunday through Thursday. The allied-health summary is sent on Sunday at 7:00 in the morning, Riyadh time, and lists the following week, from the next Sunday through Thursday. Supervisor reminders are sent every day at 7:00 in the morning, Riyadh time, 30 days and 14 days before a resident presentation.</p>${log}</section>`;
+    return `<section class="panel"><h2>Reminder emails ${button}</h2><p style="margin:0">${status}</p><p class="small muted" style="margin:8px 0 0">The consultant clinic schedule is sent on Sunday at 6:00 in the morning, Riyadh time, and lists that week, from that Sunday through Thursday. The allied-health summary is sent on Sunday at 7:00 in the morning, Riyadh time, and lists the following week, from the next Sunday through Thursday. Presentation reminders are sent every day at 7:00 in the morning, Riyadh time, 30 days and 14 days before a resident talk or course, to the resident and to their supervisor.</p>${log}</section>`;
   }
   function pageSettings() {
     const st = ST();
