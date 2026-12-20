@@ -1,5 +1,5 @@
 -- Department Supabase schema for KKUH CAP Hub.
--- Fresh project only. Do not run this on the live capsychiatry.org database.
+-- Fresh project only. Apply this file only to a new department database.
 -- TODO: project ref odlrbcsfmqzzjtmcjvia. Apply this file only with the owner's approval.
 --
 -- Derived from database/schema.sql, then the kept objects in:
@@ -21,9 +21,7 @@
 -- Day 5 data copy (profiles and auth.users are NOT copied; people register again):
 --   members
 --   config keys: settings, clinics, fixed, rosters, orders, access, clcover,
---     fellowTrack, reminders, email, clCountAdjust, groupTherapy, pagesSplit.
---     Do not copy config.slack. Clear activePages and activePagesMine (set off to [])
---     so a page hidden on the old site is not hidden here with no Active pages panel.
+--     fellowTrack, reminders, email, clCountAdjust, groupTherapy.
 --   records where type in ('case','consult','clinicnew','leave','topic','cl')
 --     NOT report, excuse, or cosign.
 --     Monthly CL Counts writes type cl from its Add a CL case button, and reads
@@ -925,7 +923,7 @@ grant execute on function public.leave_for_my_clinic(text, date, date) to authen
 -- Co-sign requests stay with the sender, the person asked, and the admin.
 -- Pending leave is also readable by the consultant of a clinic that resident works in.
 -- Clinic and resident coordinators may open the CL page for monthly counts only.
--- They never receive a CL brief row (MRN, referral, diagnosis, medication, or plan).
+-- They never receive a CL brief row (referral, diagnosis, medication, or plan).
 drop policy if exists records_read on public.records;
 
 create policy records_read on public.records for select to authenticated using (
@@ -964,7 +962,7 @@ create policy records_read on public.records for select to authenticated using (
 
 
 -- new CL consultations per month. Endorsed (carried over) cases are excluded.
--- A count only: the clinic coordinator never receives an MRN from this.
+-- A count only: the clinic coordinator never receives case text from this.
 create or replace function public.cl_new_counts()
 returns table (ym text, n bigint)
 language plpgsql stable security definer set search_path = public as $$
@@ -991,7 +989,7 @@ revoke all on function public.cl_new_counts() from public, anon, authenticated;
 grant execute on function public.cl_new_counts() to authenticated;
 
 
--- Same rows as cl_new_counts, split by the round label. No MRN or other record text.
+-- Same rows as cl_new_counts, split by the round label. No record text.
 -- admission + consultation + unspecified = cl_new_counts.n for that month.
 -- The privileged read lives in private, which is not an exposed API schema.
 -- public.cl_round_counts() only forwards the call and runs as the caller.
@@ -3033,14 +3031,12 @@ create table if not exists public.fellow_consult (
   member_id text not null references public.members (id),
   case_date date not null,
   initials text not null default '',
-  mrn3 text not null default '',
   team text not null default '',
   notes text not null default '',
   created_by uuid default auth.uid(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint fellow_consult_initials check (char_length(btrim(initials)) between 1 and 20),
-  constraint fellow_consult_mrn3 check (mrn3 ~ '^[0-9]{3}$'),
   constraint fellow_consult_team check (team in ('primary', 'consult')),
   constraint fellow_consult_notes_len check (char_length(notes) <= 2000)
 );
@@ -3050,12 +3046,10 @@ create table if not exists public.fellow_report (
   id uuid primary key,
   member_id text not null references public.members (id),
   case_date date not null,
-  mrn text not null default '',
   notes text not null default '',
   created_by uuid default auth.uid(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  constraint fellow_report_mrn check (char_length(btrim(mrn)) between 1 and 20),
   constraint fellow_report_notes_len check (char_length(notes) <= 2000)
 );
 
@@ -4203,7 +4197,7 @@ set local lock_timeout = '3s';
 --   The clinic coordinator default is clcounts, not cl. A saved list or name list
 --   for that role swaps cl for clcounts when clcounts was not already listed.
 --   CL case rows stay closed to that role.
---   The count functions return totals when cl or clcounts is open. No MRN, no case text.
+--   The count functions return totals when cl or clcounts is open. No case text.
 --   config.clcover is readable from cl, clcounts, or oncall.
 --   config.clCountAdjust is the per-month adjustment. Shown number = counted cases
 --   plus that adjustment. Only an unlocked admin can write it.

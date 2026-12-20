@@ -1,4 +1,4 @@
-/* Fellow Tracking. Separate from resident leave, consultations and medical reports.
+/* Fellow Tracking. Separate from resident leave and consultations.
    app.js passes helpers in as `h`. The pure functions are tested without a browser.
 
    Case rotations (consultations and medical reports) are independent.
@@ -687,8 +687,8 @@
   function caseChip(h, kind, row) {
     const edit = canWrite(h, kind === 'report' ? 'fellowreport' : 'fellowconsult');
     const inner = kind === 'report'
-      ? '<span class="small muted">' + h.esc(h.fmtD(row.date)) + '</span><span class="mono">' + h.esc(row.mrn || '—') + '</span>'
-      : '<span class="small muted">' + h.esc(h.fmtD(row.date)) + '</span><span>' + h.esc(row.initials || '—') + '</span>' + (row.mrn3 ? '<span class="mono">' + h.esc(row.mrn3) + '</span>' : '');
+      ? '<span class="small muted">' + h.esc(h.fmtD(row.date)) + '</span>' + (row.notes ? '<span>' + h.esc(row.notes) + '</span>' : '')
+      : '<span class="small muted">' + h.esc(h.fmtD(row.date)) + '</span><span>' + h.esc(row.initials || '—') + '</span>';
     if (!edit) return '<span class="entry">' + inner + '</span>';
     const act = kind === 'report' ? 'edit-report' : 'edit-consult';
     return '<button type="button" class="entry" data-act="fellow" data-do="' + act + '" data-id="' + h.esc(row.id) + '">' + inner + '</button>';
@@ -780,12 +780,12 @@
     const fields = kind === 'report'
       ? [
         h.F.select('memberId', 'Fellow', opts, row ? row.memberId : suggested, { req: true }),
-        '<div class="fgrid">' + h.F.date('date', 'Date', row ? row.date : startDefault, { req: true }) + h.F.text('mrn', 'MRN', row ? row.mrn : '', { req: true, mono: true, inputmode: 'numeric' }) + '</div>',
+        h.F.date('date', 'Date', row ? row.date : startDefault, { req: true }),
         h.F.area('notes', 'Notes (optional)', row ? row.notes : ''),
       ]
       : [
         h.F.select('memberId', 'Fellow', opts, row ? row.memberId : suggested, { req: true }),
-        '<div class="fgrid">' + h.F.text('initials', 'Patient initials', row ? row.initials : '', { req: true, ph: 'e.g. A.M.' }) + h.F.text('mrn3', 'Last 3 numbers of the MRN', row ? row.mrn3 : '', { req: true, mono: true, inputmode: 'numeric', hint: 'Exactly 3 numbers' }) + '</div>',
+        h.F.text('initials', 'Patient initials', row ? row.initials : '', { req: true, ph: 'e.g. A.M.' }),
         teamField(h, row ? (row.team || '') : ''),
         h.F.date('date', 'Date', row ? row.date : startDefault, { req: true }),
         h.F.area('notes', 'Notes (optional)', row ? row.notes : ''),
@@ -800,20 +800,17 @@
         if (kind === 'consult') {
           const initials = String(v.initials || '').trim();
           if (!initials || initials.length > 20) throw new Error('Use initials only, not the full name.');
-          if (!/^\d{3}$/.test(String(v.mrn3 || ''))) throw new Error('Enter the last 3 numbers of the MRN.');
           if (v.team !== 'primary' && v.team !== 'consult') throw new Error('Choose the team.');
           requireStore(h, 'saveFellowConsult');
           await h.S.saveFellowConsult({
             id: row ? row.id : h.uuid(),
-            memberId: v.memberId, date: v.date, initials, mrn3: v.mrn3, team: v.team, notes: v.notes || '',
+            memberId: v.memberId, date: v.date, initials, team: v.team, notes: v.notes || '',
           });
         } else {
-          const mrn = String(v.mrn || '').trim();
-          if (!mrn || mrn.length > 20) throw new Error('Enter the MRN.');
           requireStore(h, 'saveFellowReport');
           await h.S.saveFellowReport({
             id: row ? row.id : h.uuid(),
-            memberId: v.memberId, date: v.date, mrn, notes: v.notes || '',
+            memberId: v.memberId, date: v.date, notes: v.notes || '',
           });
         }
         return 'Saved';

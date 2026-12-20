@@ -1,9 +1,9 @@
 -- Day 5 domain update for the department database (project odlrbcsfmqzzjtmcjvia).
--- Do not run this on the capsychiatry.org project.
+-- Do not run this on any other project.
 --
 -- Applied schema 583bda6 already defaults these four functions to
 -- https://kkuh-cap-hub.netlify.app. This file creates them again with that
--- same default, so a copy that still says https://capsychiatry.org is replaced.
+-- same default, so a copy that still names another host is replaced.
 -- Running the file again leaves that address as it is.
 --
 -- CREATE OR REPLACE keeps existing EXECUTE grants. This file does not grant.
