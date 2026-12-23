@@ -24,8 +24,8 @@
 -- Email bodies name the presenter and the date. They do not include the topic.
 --
 -- The cron job is not created here. After review, the owner may run:
---   select cron.schedule('cap-supervisor-reminders', '0 4 * * *', $$select public.send_supervisor_reminders();$$);
--- 0 4 * * * UTC is 07:00 Asia/Riyadh every day.
+--   select cron.schedule('cap-supervisor-reminders', '0 3 * * *', $$select public.send_supervisor_reminders();$$);
+-- 0 3 * * * UTC is 06:00 Asia/Riyadh every day.
 
 begin;
 
@@ -58,7 +58,8 @@ alter table public.reminder_sent
     'supervisor_14',
     'resident_30',
     'resident_14',
-    'consultant_week'
+    'consultant_week',
+    'manual'
   ));
 
 
@@ -203,5 +204,5 @@ comment on function public.send_supervisor_reminders() is
 commit;
 
 -- Opt-in. Do not run this as part of the migration.
--- Daily 07:00 Asia/Riyadh is 04:00 UTC.
--- select cron.schedule('cap-supervisor-reminders', '0 4 * * *', $$select public.send_supervisor_reminders();$$);
+-- Daily 06:00 Asia/Riyadh is 03:00 UTC.
+-- select cron.schedule('cap-supervisor-reminders', '0 3 * * *', $$select public.send_supervisor_reminders();$$);
