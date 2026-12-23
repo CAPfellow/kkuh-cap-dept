@@ -44,6 +44,7 @@ fs.writeFileSync(path.join(demo, 'store-supabase.js'), `(() => {
       const presentation = pres.find((p) => p.id === a.presId);
       const out = lib.resolveRecipients({ members, presentation, audience: a, today: '2026-12-23', rosterIds: ['r-lina', 'r-samir'], rosterMonthsExist: true });
       out.testMode = false;
+      out.supportsPlaceholders = true;
       return out;
     },
     async manualReminderSend(a) {
