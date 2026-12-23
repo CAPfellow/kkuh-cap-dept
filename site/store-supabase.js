@@ -685,6 +685,18 @@
   S.loadInbox = async () => (must(await sb.from('member_inbox').select('id, member_id, subject, body, sent_at, read_at')
     .order('sent_at', { ascending: false }).limit(50)) || []).map((r) => ({ id: r.id, memberId: r.member_id, subject: r.subject, body: r.body, sentAt: r.sent_at, readAt: r.read_at }));
   S.inboxMarkRead = async (id) => must(await sb.rpc('inbox_mark_read', { p_id: id }));
+  const manualReminderArgs = (a) => ({
+    p_pres_id: a.presId,
+    p_presenter: !!a.presenter,
+    p_supervisor: !!a.supervisor,
+    p_residents: !!a.residents,
+    p_consultants: !!a.consultants,
+    p_everyone: !!a.everyone,
+  });
+  S.manualReminderPreview = async (a) => must(await sb.rpc('admin_manual_reminder_preview', manualReminderArgs(a)));
+  S.manualReminderSend = async (a) => must(await sb.rpc('admin_manual_reminder_send', Object.assign({
+    p_send_id: a.sendId, p_subject: a.subject, p_message: a.message,
+  }, manualReminderArgs(a))));
 
   S.saveFile = async (filename, text) => {
     const blob = new Blob([text], { type: filename.endsWith('.csv') ? 'text/csv;charset=utf-8' : 'application/json' });

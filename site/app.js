@@ -1923,6 +1923,192 @@
     const label = `Actions for ${presKind(p.kind)} on ${fmtLong(p.date)}`;
     return `<details class="acts-menu"><summary class="btn sm ghost" aria-label="${esc(label)}">Actions</summary><div class="menu-list">${btn('pres-edit', 'Edit', `data-id="${esc(p.id)}"`, 'sm ghost')}${swapAct}${btn('pres-del', 'Delete', `data-id="${esc(p.id)}"`, 'sm danger')}</div></details>`;
   }
+  function manualLib() {
+    if (!window.ManualReminder) throw new Error('The reminder form script did not load.');
+    return window.ManualReminder;
+  }
+  function manualUpcoming() {
+    return manualLib().upcomingPresentations(D.pres || [], presToday());
+  }
+  function manualRosterIds() {
+    return rosterOf(monthOf(presToday()));
+  }
+  function readManualAudience(form) {
+    const on = (name) => !!(form && form.querySelector(`input[name="${name}"]`) && form.querySelector(`input[name="${name}"]`).checked);
+    return {
+      presenter: on('presenter'),
+      supervisor: on('supervisor'),
+      residents: on('residents'),
+      consultants: on('consultants'),
+      everyone: on('everyone'),
+    };
+  }
+  function localManualPreview(pres, audience) {
+    const lib = manualLib();
+    return lib.resolveRecipients({
+      members: D.members || [],
+      presentation: pres,
+      audience,
+      today: presToday(),
+      rosterIds: manualRosterIds(),
+      rosterMonthsExist: monthsList().length > 0,
+    });
+  }
+  function manualPeopleHtml(preview) {
+    const rec = (preview && preview.recipients) || [];
+    const skip = (preview && preview.skipped) || [];
+    const names = rec.length
+      ? `<ul class="manual-people">${rec.map((r) => `<li>${esc(r.name)}</li>`).join('')}</ul>`
+      : '<p class="small muted" style="margin:0">Nobody with an email is in this choice.</p>';
+    const skipped = skip.length
+      ? `<p class="small manual-skip"><b>Skipped, no email:</b> ${skip.map((r) => esc(r.name)).join(', ')}</p>`
+      : '';
+    return `<p style="margin:0"><b>${rec.length}</b> ${rec.length === 1 ? 'person' : 'people'} will receive this.</p>${names}${skipped}`;
+  }
+  function fillManualDefaults(pres) {
+    const lib = manualLib();
+    const name = pres && pres.memberId ? mname(pres.memberId) : '';
+    const subject = document.getElementById('f-subject');
+    const message = document.getElementById('f-message');
+    if (subject) subject.value = lib.defaultSubject(pres, name);
+    if (message) message.value = lib.defaultMessage(pres, name);
+    if (UI.manualReminder) {
+      UI.manualReminder.editedSubject = false;
+      UI.manualReminder.editedMessage = false;
+    }
+  }
+  function resetManualReminderText() {
+    const form = document.getElementById('mform');
+    if (!form || !UI.manualReminder) return;
+    const pres = (D.pres || []).find((p) => p.id === (form.presId && form.presId.value));
+    fillManualDefaults(pres);
+  }
+  function markManualReminderEdited(el) {
+    if (!UI.manualReminder || !el) return;
+    if (el.name === 'subject') UI.manualReminder.editedSubject = true;
+    if (el.name === 'message') UI.manualReminder.editedMessage = true;
+  }
+  async function paintManualReminder() {
+    const form = document.getElementById('mform');
+    if (!form || !UI.manualReminder) return;
+    const lib = manualLib();
+    const presId = form.presId ? form.presId.value : '';
+    const pres = (D.pres || []).find((p) => p.id === presId) || null;
+    if (UI.manualReminder.presId !== presId) {
+      UI.manualReminder.presId = presId;
+      if (lib.defaultsNeedRefresh(UI.manualReminder.editedSubject || UI.manualReminder.editedMessage)) fillManualDefaults(pres);
+    }
+    const supervisor = lib.supervisorState(pres, D.members || [], presToday(), manualRosterIds(), monthsList().length > 0);
+    const box = form.querySelector('input[name="supervisor"]');
+    const reason = document.getElementById('mr-sup-reason');
+    if (box) {
+      box.disabled = !supervisor.enabled;
+      if (!supervisor.enabled) box.checked = false;
+    }
+    if (reason) reason.textContent = supervisor.enabled ? '' : supervisor.reason;
+    const audience = readManualAudience(form);
+    let preview = localManualPreview(pres, audience);
+    let note = '';
+    if (S && S.manualReminderPreview && pres && lib.audienceChosen(audience)) {
+      try {
+        const remote = await S.manualReminderPreview(Object.assign({ presId }, audience));
+        if (remote && Array.isArray(remote.recipients)) preview = remote;
+      } catch (err) {
+        note = lib.missingRpcMessage(err) || '';
+      }
+    }
+    const people = document.getElementById('mr-people');
+    if (people) people.innerHTML = manualPeopleHtml(preview);
+    const testNote = document.getElementById('mr-test');
+    if (testNote) {
+      const testOn = reminderTestOn();
+      testNote.hidden = !testOn;
+      testNote.textContent = testOn
+        ? 'Test mode is on. Only the admin receives a [TEST] copy. Nobody else is emailed.'
+        : '';
+    }
+    const missing = document.getElementById('mr-missing');
+    if (missing) {
+      missing.hidden = !note;
+      missing.textContent = note;
+    }
+    const submit = form.querySelector('button[type=submit]');
+    if (submit) {
+      submit.textContent = lib.sendButtonLabel(preview.count || 0, reminderTestOn());
+      submit.disabled = !pres || !lib.audienceChosen(audience) || !((preview.count || 0) > 0);
+    }
+  }
+  function openManualReminder(presId) {
+    if (!isAdmin()) return;
+    const lib = manualLib();
+    const list = manualUpcoming();
+    if (!list.length) { toast('There is no upcoming talk or course to remind people about.', true); return; }
+    const chosen = list.find((p) => p.id === presId) || list[0];
+    UI.manualReminder = {
+      presId: chosen.id,
+      sendId: uuid(),
+      editedSubject: false,
+      editedMessage: false,
+      sending: false,
+    };
+    const name = mname(chosen.memberId);
+    const audience = lib.defaultAudience();
+    const checks = [
+      ['presenter', 'Presenter', audience.presenter],
+      ['supervisor', 'Their supervisor', audience.supervisor],
+      ['residents', 'All residents', audience.residents],
+      ['consultants', 'All consultants', audience.consultants],
+      ['everyone', 'Everyone', audience.everyone],
+    ].map(([id, label, on]) => `<label><input type="checkbox" name="${id}" value="1" data-change="pres-remind" ${on ? 'checked' : ''}>${esc(label)}</label>`).join('');
+    openModal('Send reminder', [
+      F.select('presId', 'Presentation', list.map((p) => [p.id, lib.presentationLabel(p, mname)]), chosen.id, { req: true, change: 'pres-remind' }),
+      `<fieldset class="field" style="border:0;padding:0;margin:0"><legend class="lab" style="font-size:13px;font-weight:700;margin-bottom:4px">Send to</legend><div class="manual-audience">${checks}<p class="small muted" id="mr-sup-reason" style="margin:0"></p></div></fieldset>`,
+      '<div id="mr-people"></div>',
+      '<p class="note warn" id="mr-test" hidden></p>',
+      '<p class="note warn" id="mr-missing" hidden></p>',
+      F.text('subject', 'Subject', lib.defaultSubject(chosen, name), { req: true, maxlength: 180, input: 'pres-remind-text' }),
+      `<div class="field"><label for="f-message">Message</label><textarea id="f-message" name="message" class="manual-message" rows="12" required data-input="pres-remind-text">${esc(lib.defaultMessage(chosen, name))}</textarea><span class="hint">The same text goes to every recipient. You can change it or add to it.</span></div>`,
+    ].join(''), {
+      wide: true,
+      intro: 'Choose the presentation, who should receive it, and edit the message if you need to.',
+      submitLabel: reminderTestOn() ? 'Send test copy to the admin' : 'Send to 1 person',
+      extra: '<button type="button" class="btn ghost" data-act="pres-remind-reset">Reset to default</button>',
+      onSubmit: async () => {
+        if (!UI.manualReminder || UI.manualReminder.sending) throw new Error('This reminder is already being sent.');
+        const form = document.getElementById('mform');
+        const v = formValues(form);
+        const audienceNow = readManualAudience(form);
+        if (!v.presId) throw new Error('Choose a presentation.');
+        if (!lib.audienceChosen(audienceNow)) throw new Error('Choose who should receive the reminder.');
+        if (!v.subject) throw new Error('Write a subject.');
+        if (!v.message) throw new Error('Write a message.');
+        if (!S || !S.manualReminderSend) throw new Error('The send reminder database update is not installed yet. Ask for that update before sending.');
+        UI.manualReminder.sending = true;
+        try {
+          const result = await S.manualReminderSend({
+            presId: v.presId,
+            sendId: UI.manualReminder.sendId,
+            subject: v.subject,
+            message: v.message,
+            presenter: audienceNow.presenter,
+            supervisor: audienceNow.supervisor,
+            residents: audienceNow.residents,
+            consultants: audienceNow.consultants,
+            everyone: audienceNow.everyone,
+          });
+          const sent = Number(result && result.sent) || 0;
+          const skipped = Number(result && result.skipped) || 0;
+          const failed = Number(result && result.failed) || 0;
+          return `Sent ${sent}, skipped ${skipped}, failed ${failed}.`;
+        } catch (err) {
+          UI.manualReminder.sending = false;
+          const missing = lib.missingRpcMessage(err);
+          throw new Error(missing || friendly(err));
+        }
+      },
+    });
+    paintManualReminder();
+  }
   function pagePres() {
     const all = presSorted();
     const t = presToday();
@@ -1930,7 +2116,8 @@
     const ps = presVisible();
     const swapBtn = isAdmin() && S && S.swapPres && all.length > 1 ? btn('pres-swap', 'Swap two activities', '') : '';
     const printBtn = all.length ? btn('pres-print', 'Print / Save as PDF', '', isAdmin() ? '' : 'primary') : '';
-    const tools = `${printBtn}${swapBtn}${isAdmin() ? btn('pres-add', 'Add an activity', '', 'primary') : ''}`;
+    const remindBtn = isAdmin() ? btn('pres-remind', 'Send reminder', '') : '';
+    const tools = `${printBtn}${swapBtn}${remindBtn}${isAdmin() ? btn('pres-add', 'Add an activity', '', 'primary') : ''}`;
     let html = head('Monday activities', '', tools) + relatedBar('pres');
     if (!all.length) return html + emptyBox('Nothing scheduled yet', isAdmin() ? 'Add the first activity.' : '');
     const counts0 = { upcoming: all.filter((p) => presInView(p, 'upcoming', t)).length, past: all.filter((p) => presInView(p, 'past', t)).length, all: all.length };
@@ -1962,7 +2149,8 @@
         const supv = m && m.grp === 'resident' && m.supervisorId ? `<div class="small muted">Supervisor: ${esc(mname(m.supervisorId))}</div>` : '';
         const topicCell = `${p.topic ? esc(p.topic) : '<span class="muted">Not set yet</span>'}${pendT ? `<div class="small"><span class="pill pending">New topic waiting: ${esc(pendT.topic)}</span></div>` : ''}${p.note ? `<div class="small muted">${esc(p.note)}</div>` : ''}`;
         const residentAct = mine && canSubmit() && !isAdmin() && !pendT && p.date >= t ? btn('topic', p.topic ? 'Change topic' : 'Add my topic', `data-id="${esc(p.id)}"`, 'sm') : '';
-        return `${pre}<tr class="${mine ? 'now' : ''}" data-date="${esc(p.date)}">${dateCell}${timeCell}<td data-label="Activity">${esc(presKind(p.kind))}</td><td data-label="Presenter">${whoHTML(p.memberId, true)}${supv}</td><td data-label="Topic">${topicCell}</td><td data-label="Slides">${slidesCell(p)}</td><td class="acts pres-acts">${residentAct}${menu}</td></tr>`;
+        const remindAct = isAdmin() && p.date >= t && p.memberId ? btn('pres-remind', 'Send reminder', `data-id="${esc(p.id)}"`, 'sm') : '';
+        return `${pre}<tr class="${mine ? 'now' : ''}" data-date="${esc(p.date)}">${dateCell}${timeCell}<td data-label="Activity">${esc(presKind(p.kind))}</td><td data-label="Presenter">${whoHTML(p.memberId, true)}${supv}</td><td data-label="Topic">${topicCell}</td><td data-label="Slides">${slidesCell(p)}</td><td class="acts pres-acts">${remindAct}${residentAct}${menu}</td></tr>`;
       }).join('');
       html += `<div class="tw"><table class="t pres-t"><thead><tr><th>Date</th><th>Time</th><th>Activity</th><th>Presenter</th><th>Topic</th><th>Slides</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`;
     }
@@ -2286,13 +2474,14 @@
       resident_30: 'Resident reminder, 30 days',
       resident_14: 'Resident reminder, 14 days',
       consultant_week: 'Consultant weekly clinics',
+      manual: 'Manual presentation reminder',
     }[kind] || kind || '';
   }
   function reminderPanel() {
     const on = reminderTestOn();
     const rows = (D.reminderLog || []).slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 20);
     const status = on
-      ? 'Test mode is on. The allied summary, the presentation reminders, and the consultant clinic schedule go only to the admin sign-in email. The subject starts with [TEST], and the message names the person who would have received it.'
+      ? 'Test mode is on. The presentation reminders, a manual reminder, and the consultant clinic schedule go only to the admin sign-in email. The subject starts with [TEST], and the message names the person who would have received it.'
       : 'Test mode is off. Those emails go to the person they are for. They are sent only while the email switch is on.';
     const button = on
       ? btn('reminder-test', 'Turn test mode off', 'data-on="0"', 'sm')
@@ -2303,7 +2492,7 @@
     else {
       log = `<div class="tw"><table class="t"><thead><tr><th>When</th><th>What</th><th>Status</th><th>Intended</th><th>Note</th></tr></thead><tbody>${rows.map((r) => `<tr><td class="num small">${esc(fmtStamp(r.at))}</td><td class="small">${esc(reminderKindLabel(r.kind))}</td><td class="small">${esc(r.status || '')}</td><td class="small">${esc(r.recipient || '—')}</td><td class="small">${esc(r.note || '')}</td></tr>`).join('')}</tbody></table></div>`;
     }
-    return `<section class="panel"><h2>Reminder emails ${button}</h2><p style="margin:0">${status}</p><p class="small muted" style="margin:8px 0 0">The consultant clinic schedule is sent on Sunday at 6:00 in the morning, Riyadh time, and lists that week, from that Sunday through Thursday. The allied-health summary is sent on Sunday at 7:00 in the morning, Riyadh time, and lists the following week, from the next Sunday through Thursday. Presentation reminders are sent every day at 7:00 in the morning, Riyadh time, 30 days and 14 days before a resident talk or course, to the resident and to their supervisor.</p>${log}</section>`;
+    return `<section class="panel"><h2>Reminder emails ${button}</h2><p style="margin:0">${status}</p><p class="small muted" style="margin:8px 0 0">The consultant clinic schedule is sent on Sunday at 6:00 in the morning, Riyadh time, and lists that week, from that Sunday through Thursday. The allied-health weekly summary is not scheduled on this site. Presentation reminders are sent every day at 6:00 in the morning, Riyadh time, 30 days and 14 days before a resident talk or course, to the resident and to their supervisor.</p>${log}</section>`;
   }
   function pageSettings() {
     const st = ST();
@@ -3288,6 +3477,8 @@
     week: (el) => { const d = Number(el.dataset.dir); UI.week = d === 0 ? defaultWeek() : addDays(UI.week || defaultWeek(), d); render(); },
     'print-week': () => window.print(),
     'pres-print': () => openPresPrint(),
+    'pres-remind': (el) => { if (isAdmin()) openManualReminder(el.dataset.id || ''); },
+    'pres-remind-reset': () => resetManualReminderText(),
     'pres-view': (el) => { UI.presView = el.dataset.view; render(); },
     'pres-jump': (el) => {
       const t = presToday();
@@ -3660,6 +3851,7 @@
     else if (k === 'fellow') fellowModule().change(fellowHost(), el);
     else if (k === 'pres-swap-preview') paintPresSwapPreview();
     else if (k === 'pres-print-preview') paintPresPrint();
+    else if (k === 'pres-remind') paintManualReminder();
     else if (k === 'member-grp' || k === 'member-staff') syncNewMemberForm();
     else if (k === 'access-tick') {
       if (!UI.accessDraft || !el.dataset.uid || UI.accessSaving) return;
@@ -3691,6 +3883,7 @@
     const el = e.target;
     if (el.dataset && el.dataset.input === 'q') { UI.q = el.value; render(); }
     else if (el.dataset && el.dataset.input === 'gt-span') syncGroupDuration(el);
+    else if (el.dataset && el.dataset.input === 'pres-remind-text') markManualReminderEdited(el);
   }
   async function onSubmit(e) {
     const form = e.target;
