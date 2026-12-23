@@ -44,6 +44,7 @@ fs.writeFileSync(path.join(demo, 'store-supabase.js'), `(() => {
       const presentation = pres.find((p) => p.id === a.presId);
       const out = lib.resolveRecipients({ members, presentation, audience: a, today: '2026-12-23', rosterIds: ['r-lina', 'r-samir'], rosterMonthsExist: true });
       out.testMode = false;
+      out.supportsPlaceholders = true;
       return out;
     },
     async manualReminderSend(a) {
@@ -126,6 +127,33 @@ async function evalExpr(ws, expression) {
   await cdp(ws, 'Page.navigate', { url: 'http://127.0.0.1:' + port + '/index.html#pres' });
   await new Promise((r) => setTimeout(r, 800));
   await evalExpr(ws, 'window.ManualReminder.pendingWaitMs = 2500; window.ManualReminder.pendingPollMs = 200;');
+
+  await evalExpr(ws, `document.querySelector('[data-act="pres-remind"]').click()`);
+  await new Promise((r) => setTimeout(r, 400));
+  await evalExpr(ws, `(() => {
+    const message = document.getElementById('f-message');
+    message.value = 'Discarded preview text [Typo].';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await new Promise((r) => setTimeout(r, 100));
+  const beforeReset = await evalExpr(ws, `({
+    preview: document.getElementById('mr-preview').innerText,
+    typo: document.getElementById('mr-typo').hidden ? '' : document.getElementById('mr-typo').innerText,
+  })`);
+  assert.match(beforeReset.preview, /Discarded preview text/);
+  assert.match(beforeReset.typo, /\[Typo\]/);
+  await evalExpr(ws, `document.querySelector('[data-act="pres-remind-reset"]').click()`);
+  const afterReset = await evalExpr(ws, `({
+    message: document.getElementById('f-message').value,
+    preview: document.getElementById('mr-preview').innerText,
+    typoHidden: document.getElementById('mr-typo').hidden,
+  })`);
+  assert.doesNotMatch(afterReset.message, /Discarded preview text/);
+  assert.doesNotMatch(afterReset.preview, /Discarded preview text/);
+  assert.match(afterReset.preview, /Preview for/);
+  assert.strictEqual(afterReset.typoHidden, true, 'reset cleared the placeholder warning');
+  await evalExpr(ws, `document.querySelector('[data-act="close-modal"]').click()`);
+  await new Promise((r) => setTimeout(r, 200));
 
   await evalExpr(ws, `document.querySelector('[data-act="pres-remind"]').click()`);
   await new Promise((r) => setTimeout(r, 400));

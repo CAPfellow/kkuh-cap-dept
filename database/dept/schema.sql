@@ -5561,10 +5561,16 @@ create table if not exists public.manual_reminder_job (
   test_mode  boolean not null,
   people     jsonb not null,
   audience   jsonb,
+  fill_presenter text,
+  fill_date text,
+  fill_time text,
   created_at timestamptz not null default now()
 );
 
 alter table public.manual_reminder_job add column if not exists audience jsonb;
+alter table public.manual_reminder_job add column if not exists fill_presenter text;
+alter table public.manual_reminder_job add column if not exists fill_date text;
+alter table public.manual_reminder_job add column if not exists fill_time text;
 
 alter table public.manual_reminder_job enable row level security;
 revoke all on public.manual_reminder_job from public, anon, authenticated;
@@ -5764,6 +5770,135 @@ begin
 end $$;
 
 
+create or replace function public.reminder_titled_name(p_name text) returns text
+language plpgsql immutable set search_path = public as $$
+declare
+  v text := btrim(regexp_replace(coalesce(p_name, ''), '\s+', ' ', 'g'));
+begin
+  v := regexp_replace(v, '^(Dr\.\s*|Dr\s+)', '', 'i');
+  return v;
+end $$;
+
+create or replace function public.reminder_name_is_prof(p_name text) returns boolean
+language sql immutable set search_path = public as $$
+  select public.reminder_titled_name(p_name) ~* '^(Prof\.\s*|Prof\s+|Prof\.?$)';
+$$;
+
+create or replace function public.reminder_date_text(p_date date) returns text
+language sql immutable set search_path = public as $$
+  select case when p_date is null then ''
+    else trim(to_char(p_date, 'FMDay')) || ', ' || trim(to_char(p_date, 'FMDD')) || ' ' || trim(to_char(p_date, 'FMMonth')) || ' ' || trim(to_char(p_date, 'YYYY'))
+  end;
+$$;
+
+create or replace function public.reminder_time_text(p_time time) returns text
+language sql immutable set search_path = public as $$
+  select case when p_time is null then ''
+    else trim(to_char(p_time, 'FMHH12:MI AM'))
+  end;
+$$;
+
+create or replace function public.reminder_manual_role(
+  p_member_id text,
+  p_grp text,
+  p_presenter_id text,
+  p_supervisor_id text
+) returns text
+language sql immutable set search_path = public as $$
+  select case
+    when p_member_id is not null and p_member_id = p_presenter_id then 'the presenter'
+    when p_supervisor_id is not null and p_member_id = p_supervisor_id then 'the assigned supervisor for the presenter'
+    when p_grp in ('resident', 'rotresident') then 'a resident in the department'
+    when p_grp in ('fellow', 'rotfellow') then 'a fellow in the department'
+    when p_grp = 'consultant' then 'a consultant in the department'
+    else ''
+  end;
+$$;
+
+-- One pass over the plain text. Replacement text is not scanned again.
+create or replace function public.reminder_fill_placeholders(
+  p_text text,
+  p_name text,
+  p_role text,
+  p_presenter text,
+  p_date text,
+  p_time text
+) returns text
+language plpgsql immutable set search_path = public as $$
+declare
+  src text := coalesce(p_text, '');
+  out text := '';
+  i integer := 1;
+  n integer;
+  rest text;
+  hit text[];
+  key text;
+  display text;
+  is_prof boolean;
+begin
+  if coalesce(btrim(p_time), '') = '' then
+    src := regexp_replace(src, ',\s*at\s*\[time\]', '', 'gi');
+    src := regexp_replace(src, '\s+at\s*\[time\]', '', 'gi');
+  end if;
+  n := char_length(src);
+  while i <= n loop
+    rest := substr(src, i);
+    hit := regexp_match(rest, '^(Dr\.?)(\s*)\[(name|presenter)\]', 'i');
+    if hit is not null then
+      key := lower(hit[3]);
+      if key = 'name' then
+        display := public.reminder_titled_name(p_name);
+        is_prof := public.reminder_name_is_prof(p_name);
+      else
+        display := public.reminder_titled_name(p_presenter);
+        is_prof := public.reminder_name_is_prof(p_presenter);
+      end if;
+      if is_prof then
+        out := out || display;
+      else
+        out := out || hit[1] || hit[2] || display;
+      end if;
+      i := i + char_length(hit[1] || hit[2] || '[' || hit[3] || ']');
+    else
+      hit := regexp_match(rest, '^\[(name|role|presenter|date|time)\]', 'i');
+      if hit is not null then
+        key := lower(hit[1]);
+        if key = 'name' then
+          out := out || public.reminder_titled_name(p_name);
+        elsif key = 'role' then
+          out := out || coalesce(p_role, '');
+        elsif key = 'presenter' then
+          out := out || public.reminder_titled_name(p_presenter);
+        elsif key = 'date' then
+          out := out || coalesce(p_date, '');
+        else
+          out := out || coalesce(p_time, '');
+        end if;
+        i := i + char_length(hit[1]) + 2;
+      else
+        out := out || substr(src, i, 1);
+        i := i + 1;
+      end if;
+    end if;
+  end loop;
+  return out;
+end $$;
+
+create or replace function public.reminder_filled_subject(
+  p_text text,
+  p_name text,
+  p_role text,
+  p_presenter text,
+  p_date text,
+  p_time text
+) returns text
+language sql immutable set search_path = public as $$
+  select left(btrim(regexp_replace(
+    public.reminder_fill_placeholders(p_text, p_name, p_role, p_presenter, p_date, p_time),
+    E'[\r\n]+', ' ', 'g'
+  )), 180);
+$$;
+
 create or replace function public.admin_manual_reminder_preview(
   p_pres_id text,
   p_presenter boolean default true,
@@ -5783,6 +5918,8 @@ declare
   skip_n integer := 0;
   has_sup boolean := false;
   reason text := '';
+  v_role text;
+  v_grp text;
 begin
   if auth.uid() is null or public.app_role() is distinct from 'admin' then
     raise exception 'Only the admin can send a presentation reminder.' using errcode = '42501';
@@ -5808,12 +5945,14 @@ begin
       p_pres_id, p_presenter, p_supervisor, p_residents, p_consultants, p_everyone
     )
   loop
+    select m.grp into v_grp from public.members m where m.id = r.member_id;
+    v_role := public.reminder_manual_role(r.member_id, v_grp, pr.member_id, presenter.supervisor_id);
     if r.skip_note is null then
-      recs := recs || jsonb_build_array(jsonb_build_object('id', r.member_id, 'name', r.member_name));
+      recs := recs || jsonb_build_array(jsonb_build_object('id', r.member_id, 'name', r.member_name, 'role', v_role));
       n := n + 1;
     else
       skips := skips || jsonb_build_array(jsonb_build_object(
-        'id', r.member_id, 'name', r.member_name, 'reason', r.skip_note
+        'id', r.member_id, 'name', r.member_name, 'reason', r.skip_note, 'role', v_role
       ));
       skip_n := skip_n + 1;
     end if;
@@ -5827,12 +5966,10 @@ begin
     'recipients', recs,
     'skipped', skips,
     'count', n,
-    'skippedCount', skip_n
+    'skippedCount', skip_n,
+    'supportsPlaceholders', true
   );
 end $$;
-
-
-drop function if exists public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text);
 
 create or replace function public.admin_manual_reminder_send(
   p_pres_id text,
@@ -5861,9 +5998,17 @@ declare
   v_names text := '';
   v_batch integer := 0;
   v_limit integer := 5;
+  v_legacy boolean := false;
+  v_presenter text;
+  v_date text;
+  v_time text;
+  v_filled_subject text;
+  v_filled_message text;
+  v_first_name text := '';
   job public.manual_reminder_job%rowtype;
   person jsonb;
-  r record;
+  pr public.presentations%rowtype;
+  presenter public.members%rowtype;
   counts jsonb;
 begin
   if auth.uid() is null or public.app_role() is distinct from 'admin' then
@@ -5902,9 +6047,19 @@ begin
       raise exception 'The message is too long.';
     end if;
 
+    select * into pr from public.presentations where id = btrim(p_pres_id);
+    if not found then
+      raise exception 'That presentation is no longer on the list.';
+    end if;
+    select * into presenter from public.members where id = pr.member_id;
+    v_presenter := coalesce(presenter.name, '');
+    v_date := public.reminder_date_text(pr.date);
+    v_time := public.reminder_time_text(pr.start_time);
+
     v_html := public.reminder_message_html(v_message);
     insert into public.manual_reminder_job (
-      send_id, pres_id, subject, message, body_html, test_mode, people, audience
+      send_id, pres_id, subject, message, body_html, test_mode, people, audience,
+      fill_presenter, fill_date, fill_time
     )
     select v_send,
            btrim(p_pres_id),
@@ -5919,17 +6074,24 @@ begin
              'residents', coalesce(p_residents, false),
              'consultants', coalesce(p_consultants, false),
              'everyone', coalesce(p_everyone, false)
-           )
+           ),
+           v_presenter,
+           v_date,
+           v_time
       from (
         select coalesce(jsonb_agg(jsonb_build_object(
                  'id', p.member_id,
                  'name', p.member_name,
                  'email', p.email,
-                 'skip', p.skip_note
+                 'skip', p.skip_note,
+                 'role', public.reminder_manual_role(
+                   p.member_id, m.grp, pr.member_id, presenter.supervisor_id
+                 )
                ) order by p.member_name, p.member_id), '[]'::jsonb) as people
           from public.reminder_manual_people(
             p_pres_id, p_presenter, p_supervisor, p_residents, p_consultants, p_everyone
           ) p
+          join public.members m on m.id = p.member_id
       ) resolved;
 
     select * into job from public.manual_reminder_job where send_id = v_send;
@@ -5954,6 +6116,12 @@ begin
     end if;
   end if;
 
+  if jsonb_typeof(job.people) = 'array'
+     and jsonb_array_length(job.people) > 0
+     and not (job.people -> 0 ? 'role') then
+    v_legacy := true;
+  end if;
+
   v_site := coalesce(public.email_cfg() ->> 'site', 'https://kkuh-cap-hub.netlify.app');
   perform public.reminder_record_http_errors();
 
@@ -5974,12 +6142,48 @@ begin
           job.subject, person ->> 'skip', null
         );
       else
+        if v_first_name = '' then
+          v_first_name := coalesce(person ->> 'name', '');
+          if not v_legacy then
+            v_filled_subject := public.reminder_filled_subject(
+              job.subject, person ->> 'name', person ->> 'role',
+              job.fill_presenter, job.fill_date, job.fill_time
+            );
+            v_filled_message := public.reminder_fill_placeholders(
+              job.message, person ->> 'name', person ->> 'role',
+              job.fill_presenter, job.fill_date, job.fill_time
+            );
+            v_html := public.reminder_message_html(v_filled_message);
+          end if;
+        end if;
         if v_names <> '' then
           v_names := v_names || ', ';
         end if;
         v_names := v_names || coalesce(person ->> 'name', '');
       end if;
     end loop;
+
+    if v_legacy then
+      v_filled_subject := job.subject;
+      v_html := job.body_html;
+    elsif v_filled_subject is null then
+      select value into person
+        from jsonb_array_elements(job.people)
+       limit 1;
+      v_filled_subject := public.reminder_filled_subject(
+        job.subject,
+        coalesce(person ->> 'name', ''),
+        coalesce(person ->> 'role', ''),
+        job.fill_presenter, job.fill_date, job.fill_time
+      );
+      v_filled_message := public.reminder_fill_placeholders(
+        job.message,
+        coalesce(person ->> 'name', ''),
+        coalesce(person ->> 'role', ''),
+        job.fill_presenter, job.fill_date, job.fill_time
+      );
+      v_html := public.reminder_message_html(v_filled_message);
+    end if;
 
     v_admin := public.reminder_admin_email();
     if coalesce(v_admin, '') = '' then
@@ -5991,22 +6195,25 @@ begin
       begin
         v_id := public.reminder_send_gmail(
           v_admin,
-          '[TEST] ' || job.subject,
+          '[TEST] ' || v_filled_subject,
           public.email_wrap(
-            '<p style="margin:0 0 14px;padding:8px 10px;background:#fbeac6;border-radius:8px"><b>Test mode.</b> This message would have gone to '
+            '<p style="margin:0 0 14px;padding:8px 10px;background:#fbeac6;border-radius:8px"><b>Test mode.</b> '
+            || case when v_legacy or v_first_name = '' then ''
+                    else 'This copy shows the email for ' || public.h(v_first_name) || '. ' end
+            || 'This message would have gone to '
             || public.h(coalesce(nullif(v_names, ''), 'nobody'))
-            || '.</p>' || job.body_html,
+            || '.</p>' || v_html,
             v_site
           )
         );
         perform public.reminder_log(
           'manual', 'admin', v_send, v_today, nullif(v_names, ''), v_admin, 'sent',
-          '[TEST] ' || job.subject, 'test mode', v_id
+          '[TEST] ' || v_filled_subject, 'test mode', v_id
         );
       exception when others then
         perform public.reminder_log(
           'manual', 'admin', v_send, v_today, nullif(v_names, ''), v_admin, 'failed',
-          '[TEST] ' || job.subject, left(sqlerrm, 500), null
+          '[TEST] ' || v_filled_subject, left(sqlerrm, 500), null
         );
       end;
     end if;
@@ -6054,18 +6261,32 @@ begin
     end if;
 
     v_to := btrim(coalesce(person ->> 'email', ''));
+    if v_legacy then
+      v_filled_subject := job.subject;
+      v_html := job.body_html;
+    else
+      v_filled_subject := public.reminder_filled_subject(
+        job.subject, person ->> 'name', person ->> 'role',
+        job.fill_presenter, job.fill_date, job.fill_time
+      );
+      v_filled_message := public.reminder_fill_placeholders(
+        job.message, person ->> 'name', person ->> 'role',
+        job.fill_presenter, job.fill_date, job.fill_time
+      );
+      v_html := public.reminder_message_html(v_filled_message);
+    end if;
     begin
       v_id := public.reminder_send_gmail(
-        v_to, job.subject, public.email_wrap(job.body_html, v_site)
+        v_to, v_filled_subject, public.email_wrap(v_html, v_site)
       );
       perform public.reminder_log(
         'manual', person ->> 'id', v_send, v_today, v_to, v_to, 'sent',
-        job.subject, 'presentation ' || job.pres_id, v_id
+        v_filled_subject, 'presentation ' || job.pres_id, v_id
       );
     exception when others then
       perform public.reminder_log(
         'manual', person ->> 'id', v_send, v_today, v_to, v_to, 'failed',
-        job.subject, left(sqlerrm, 500), null
+        v_filled_subject, left(sqlerrm, 500), null
       );
     end;
     v_batch := v_batch + 1;
@@ -6074,7 +6295,6 @@ begin
   counts := public.reminder_manual_counts(v_send);
   return counts || jsonb_build_object('testMode', false, 'already', false);
 end $$;
-
 
 create or replace function public.admin_manual_reminder_status(p_send_id text)
 returns jsonb
@@ -6106,6 +6326,13 @@ revoke all on function public.reminder_manual_active(text) from public, anon, au
 revoke all on function public.reminder_manual_audience_ok(boolean, boolean, boolean, boolean, boolean) from public, anon, authenticated;
 revoke all on function public.reminder_manual_people(text, boolean, boolean, boolean, boolean, boolean) from public, anon, authenticated;
 revoke all on function public.reminder_manual_counts(text) from public, anon, authenticated;
+revoke all on function public.reminder_titled_name(text) from public, anon, authenticated;
+revoke all on function public.reminder_name_is_prof(text) from public, anon, authenticated;
+revoke all on function public.reminder_date_text(date) from public, anon, authenticated;
+revoke all on function public.reminder_time_text(time) from public, anon, authenticated;
+revoke all on function public.reminder_manual_role(text, text, text, text) from public, anon, authenticated;
+revoke all on function public.reminder_fill_placeholders(text, text, text, text, text, text) from public, anon, authenticated;
+revoke all on function public.reminder_filled_subject(text, text, text, text, text, text) from public, anon, authenticated;
 
 revoke all on function public.admin_manual_reminder_preview(text, boolean, boolean, boolean, boolean, boolean) from public, anon, authenticated;
 revoke all on function public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text, boolean) from public, anon, authenticated;
@@ -6116,10 +6343,10 @@ grant execute on function public.admin_manual_reminder_send(text, text, boolean,
 grant execute on function public.admin_manual_reminder_status(text) to authenticated;
 
 comment on function public.admin_manual_reminder_preview(text, boolean, boolean, boolean, boolean, boolean) is
-  'Admin preview of a manual presentation reminder. Resolves recipients on the server. Does not send email.';
+  'Admin preview of a manual presentation reminder. Resolves recipients and each person''s role wording. Does not send email.';
 
 comment on function public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text, boolean) is
-  'Admin send of one batch of a manual presentation reminder. The first call stores the recipients, subject and message. Later calls use that stored copy. Test mode sends one admin copy.';
+  'Admin send of one batch of a manual presentation reminder. Fills Name and Role for each person. A job started before placeholders still finishes with its stored HTML.';
 
 comment on function public.admin_manual_reminder_status(text) is
   'Admin status for one manual reminder send. Records later mail errors and returns queued, skipped, failed and still-waiting counts.';

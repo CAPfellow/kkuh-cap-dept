@@ -40,11 +40,76 @@ assert.deepStrictEqual(
 
 const subject = lib.defaultSubject(pres, 'Resident Ok');
 const message = lib.defaultMessage(pres, 'Resident Ok');
-assert.strictEqual(subject, 'Reminder: Resident Ok is presenting on Wednesday 30 Dec 2026');
-assert.match(message, /Resident Ok is presenting on Wednesday 30 Dec 2026 at 11:00/);
+assert.strictEqual(subject, 'Reminder: Dr. Resident Ok is presenting on Wednesday, 30 December 2026');
+assert.strictEqual(message, [
+  'Dear Dr. [Name],',
+  '',
+  'This is a kind reminder that Dr. Resident Ok is scheduled to present during the Child and Adolescent Psychiatry academic activity on Wednesday, 30 December 2026, at 11:00 AM.',
+  '',
+  'You are receiving this reminder as [Role].',
+  '',
+  'Best regards,',
+  'Chief Fellow',
+  'Child and Adolescent Psychiatry',
+].join('\n'));
 assert.doesNotMatch(message, /Hidden Topic/);
-assert.doesNotMatch(message, /You are presenting/);
-assert.match(message, /This is a reminder that/);
+assert.match(message, /\[Name\]/);
+assert.match(message, /\[Role\]/);
+
+assert.strictEqual(lib.reminderDate('2026-12-28'), 'Monday, 28 December 2026');
+assert.strictEqual(lib.reminderTime('11:00'), '11:00 AM');
+assert.strictEqual(lib.reminderTime('09:05'), '9:05 AM');
+
+const owner = 'Dear Dr. [Name], and Dr. [Presenter]. Also [Name] and [Presenter].';
+assert.strictEqual(
+  lib.fillReminderText(owner, { name: 'Dr. Sample Resident', presenter: 'Dr. Sample Presenter', role: 'the presenter', date: 'Monday, 28 December 2026', time: '11:00 AM' }),
+  'Dear Dr. Sample Resident, and Dr. Sample Presenter. Also Sample Resident and Sample Presenter.'
+);
+assert.strictEqual(
+  lib.fillReminderText(owner, { name: 'Prof. Sample Consultant', presenter: 'Prof. Sample Presenter', role: 'a consultant in the department', date: 'Monday, 28 December 2026', time: '11:00 AM' }),
+  'Dear Prof. Sample Consultant, and Prof. Sample Presenter. Also Prof. Sample Consultant and Prof. Sample Presenter.'
+);
+assert.strictEqual(
+  lib.fillReminderText(owner, { name: 'Sample Resident', presenter: 'Sample Presenter', role: 'the presenter', date: 'Monday, 28 December 2026', time: '11:00 AM' }),
+  'Dear Dr. Sample Resident, and Dr. Sample Presenter. Also Sample Resident and Sample Presenter.'
+);
+assert.strictEqual(
+  lib.defaultSubject({ date: '2026-12-28', startTime: '11:00' }, 'Prof. Sample Consultant'),
+  'Reminder: Prof. Sample Consultant is presenting on Monday, 28 December 2026'
+);
+assert.strictEqual(
+  lib.defaultSubject({ date: '2026-12-28', startTime: '11:00' }, 'Dr. Sample Resident'),
+  'Reminder: Dr. Sample Resident is presenting on Monday, 28 December 2026'
+);
+assert.strictEqual(
+  lib.fillReminderText('On [Date], at [Time].', { name: 'Sample', presenter: 'Sample', role: 'the presenter', date: 'Wednesday, 30 December 2026', time: '' }),
+  'On Wednesday, 30 December 2026.'
+);
+assert.strictEqual(
+  lib.fillReminderText('Hello [Name]', { name: 'Sample [Role]', presenter: 'Sample', role: 'the presenter', date: '', time: '11:00 AM' }),
+  'Hello Sample [Role]'
+);
+assert.deepStrictEqual(lib.unknownPlaceholders('Dear [Name], see [Typo] and [role].'), ['[Typo]']);
+assert.strictEqual(lib.roleWording({ id: 'r1', grp: 'resident' }, 'r1', 'c1'), 'the presenter');
+assert.strictEqual(lib.roleWording({ id: 'c1', grp: 'consultant' }, 'r1', 'c1'), 'the assigned supervisor for the presenter');
+assert.strictEqual(lib.roleWording({ id: 'r2', grp: 'rotresident' }, 'r1', 'c1'), 'a resident in the department');
+assert.strictEqual(lib.roleWording({ id: 'f1', grp: 'fellow' }, 'r1', 'c1'), 'a fellow in the department');
+assert.strictEqual(lib.roleWording({ id: 'c2', grp: 'consultant' }, 'r1', 'c1'), 'a consultant in the department');
+
+const malformed = lib.readTemplates('nope');
+assert.strictEqual(malformed.malformed, true);
+assert.strictEqual(malformed.templates[0].message, lib.BUILTIN_MESSAGE);
+const saved = lib.readTemplates({
+  defaultId: 'missing',
+  builtin: { name: 'Presentation reminder', subject: 'Edited subject', message: 'Edited message' },
+  items: [{ id: 'extra-1', name: 'Short note', subject: 'Hello', message: 'Body' }],
+});
+assert.strictEqual(saved.defaultId, 'builtin');
+assert.strictEqual(saved.templates.length, 2);
+assert.strictEqual(saved.templates[0].subject, 'Edited subject');
+assert.strictEqual(lib.validateTemplateDraft({ name: '', subject: 'S', message: 'M' }, saved, ''), 'Write a name for this template.');
+assert.match(lib.oldDatabaseMessage({ recipients: [] }), /newer database update/);
+assert.strictEqual(lib.oldDatabaseMessage({ supportsPlaceholders: true }), '');
 
 assert.strictEqual(lib.defaultsNeedRefresh(false), true, 'unchanged text can refresh');
 assert.strictEqual(lib.defaultsNeedRefresh(true), false, 'edited text is kept');
@@ -52,7 +117,8 @@ assert.strictEqual(lib.fieldNeedsRefresh(false), true, 'an untouched field refre
 assert.strictEqual(lib.fieldNeedsRefresh(true), false, 'an edited field is kept');
 assert.strictEqual(lib.staleTextNote(true, false), 'The text may still name the previous presentation.');
 assert.strictEqual(lib.staleTextNote(false, true), 'The text may still name the previous presentation.');
-assert.strictEqual(lib.staleTextNote(false, false), '');
+assert.strictEqual(lib.staleTextNote(true, false, 'template'), 'The text may still be from the previous template.');
+assert.strictEqual(lib.staleTextNote(false, false, 'template'), '');
 assert.strictEqual(lib.previewIsCurrent(2, 2), true);
 assert.strictEqual(lib.previewIsCurrent(1, 2), false, 'an older preview is ignored');
 assert.strictEqual(lib.progressLabel(10, 28), 'Sending 10 of 28');
@@ -80,6 +146,7 @@ assert.strictEqual(lib.audienceChosen({ presenter: false, supervisor: false, res
 
 const presenterOnly = lib.resolveRecipients(Object.assign({ members, presentation: pres, audience }, roster));
 assert.deepStrictEqual(presenterOnly.recipients.map((r) => r.name), ['Resident Ok']);
+assert.strictEqual(presenterOnly.recipients[0].role, 'the presenter');
 
 const withSupervisor = lib.resolveRecipients(Object.assign({
   members, presentation: pres, audience: { presenter: true, supervisor: true },

@@ -76,7 +76,7 @@
   const canSubmit = () => isAdmin() || (ME.role === 'resident' && !!ME.memberId);
   const KEPT_ROLES = ['admin', 'resident', 'fellow', 'consultant', 'viewer', 'rotresident', 'rotfellow', 'cliniccoord', 'rescoord', 'chief', 'pending'];
   const KEPT_RECORD_TYPES = ['case', 'cl', 'consult', 'clinicnew', 'leave', 'topic'];
-  const KEPT_CONFIG_KEYS = ['settings', 'clinics', 'fixed', 'rosters', 'orders', 'access', 'clcover', 'fellowTrack', 'reminders', 'email', 'clCountAdjust', 'groupTherapy'];
+  const KEPT_CONFIG_KEYS = ['settings', 'clinics', 'fixed', 'rosters', 'orders', 'access', 'clcover', 'fellowTrack', 'reminders', 'email', 'clCountAdjust', 'groupTherapy', 'reminderTemplates'];
 
   // Account roles. Consultants and fellows read the department pages and change nothing.
   // Rotators see the clinic schedule and the Monday activities only.
@@ -1965,36 +1965,92 @@
       : '';
     return `<p style="margin:0"><b>${rec.length}</b> ${rec.length === 1 ? 'person' : 'people'} will receive this.</p>${names}${skipped}`;
   }
+  function manualTemplateBook() {
+    return manualLib().readTemplates(cfg().reminderTemplates);
+  }
+  function chosenManualTemplate() {
+    const lib = manualLib();
+    const book = manualTemplateBook();
+    const form = document.getElementById('mform');
+    const picked = form && form.templateId ? form.templateId.value : (UI.manualReminder && UI.manualReminder.templateId);
+    return lib.templateById(book, picked || book.defaultId);
+  }
   function fillManualDefaults(pres) {
     const lib = manualLib();
     const name = pres && pres.memberId ? mname(pres.memberId) : '';
+    const template = chosenManualTemplate();
     const subject = document.getElementById('f-subject');
     const message = document.getElementById('f-message');
-    if (subject) subject.value = lib.defaultSubject(pres, name);
-    if (message) message.value = lib.defaultMessage(pres, name);
+    if (subject) subject.value = lib.defaultSubject(pres, name, template);
+    if (message) message.value = lib.defaultMessage(pres, name, template);
     if (UI.manualReminder) {
       UI.manualReminder.editedSubject = false;
       UI.manualReminder.editedMessage = false;
+      UI.manualReminder.templateId = template.id;
     }
   }
   function refreshManualField(pres, field) {
     const lib = manualLib();
     const name = pres && pres.memberId ? mname(pres.memberId) : '';
+    const template = chosenManualTemplate();
     if (field === 'subject') {
       const subject = document.getElementById('f-subject');
-      if (subject) subject.value = lib.defaultSubject(pres, name);
+      if (subject) subject.value = lib.defaultSubject(pres, name, template);
       if (UI.manualReminder) UI.manualReminder.editedSubject = false;
     }
     if (field === 'message') {
       const message = document.getElementById('f-message');
-      if (message) message.value = lib.defaultMessage(pres, name);
+      if (message) message.value = lib.defaultMessage(pres, name, template);
       if (UI.manualReminder) UI.manualReminder.editedMessage = false;
     }
+  }
+  function paintManualCopyPreview(preview) {
+    const lib = manualLib();
+    const form = document.getElementById('mform');
+    const box = document.getElementById('mr-preview');
+    const warn = document.getElementById('mr-typo');
+    if (!form) return;
+    const subject = form.subject ? form.subject.value : '';
+    const message = form.message ? form.message.value : '';
+    const unknown = lib.unknownPlaceholders(subject + '\n' + message);
+    if (warn) {
+      warn.hidden = !unknown.length;
+      warn.textContent = unknown.length
+        ? 'This text has bracketed words that are not placeholders: ' + unknown.join(', ') + '. They will be sent as written.'
+        : '';
+    }
+    if (!box) return;
+    const rec = preview && preview.recipients && preview.recipients[0];
+    if (!rec) {
+      box.hidden = true;
+      box.textContent = '';
+      return;
+    }
+    const presId = form.presId ? form.presId.value : '';
+    const pres = (D.pres || []).find((p) => p.id === presId) || null;
+    const presenterName = pres && pres.memberId ? mname(pres.memberId) : '';
+    const presenter = (D.members || []).find((m) => m.id === (pres && pres.memberId));
+    const role = rec.role || lib.roleWording(
+      (D.members || []).find((m) => m.id === rec.id) || rec,
+      pres && pres.memberId,
+      presenter && presenter.supervisorId
+    );
+    const values = {
+      name: rec.name,
+      role: role,
+      presenter: presenterName,
+      date: lib.reminderDate(pres && pres.date),
+      time: lib.reminderTime(pres && pres.startTime),
+    };
+    const filledSubject = lib.fillReminderText(subject, values);
+    const filledMessage = lib.fillReminderText(message, values);
+    box.hidden = false;
+    box.innerHTML = `<p class="small" style="margin:0 0 6px"><b>Preview for ${esc(rec.name)}</b></p><p class="small" style="margin:0 0 6px">${esc(filledSubject)}</p><div class="manual-preview-body">${esc(filledMessage).replace(/\n/g, '<br>')}</div>`;
   }
   function paintManualStaleNote() {
     const note = document.getElementById('mr-stale');
     if (!note || !UI.manualReminder) return;
-    const text = manualLib().staleTextNote(UI.manualReminder.editedSubject, UI.manualReminder.editedMessage);
+    const text = manualLib().staleTextNote(UI.manualReminder.editedSubject, UI.manualReminder.editedMessage, UI.manualReminder.staleReason);
     const show = !!(UI.manualReminder.staleText && text);
     note.hidden = !show;
     note.textContent = show ? text : '';
@@ -2005,7 +2061,9 @@
     const pres = (D.pres || []).find((p) => p.id === (form.presId && form.presId.value));
     fillManualDefaults(pres);
     UI.manualReminder.staleText = false;
+    UI.manualReminder.staleReason = '';
     paintManualStaleNote();
+    paintManualCopyPreview(UI.manualReminder.lastPreview);
   }
   function markManualReminderEdited(el) {
     if (!UI.manualReminder || !el) return;
@@ -2018,12 +2076,17 @@
     const lib = manualLib();
     const presId = form.presId ? form.presId.value : '';
     const pres = (D.pres || []).find((p) => p.id === presId) || null;
-    if (UI.manualReminder.presId !== presId) {
+    const templateId = form.templateId ? form.templateId.value : (UI.manualReminder.templateId || '');
+    const presChanged = UI.manualReminder.presId !== presId;
+    const templateChanged = !!(templateId && UI.manualReminder.templateId !== templateId);
+    if (presChanged || templateChanged) {
       UI.manualReminder.presId = presId;
+      if (templateId) UI.manualReminder.templateId = templateId;
       const kept = !!(UI.manualReminder.editedSubject || UI.manualReminder.editedMessage);
       if (lib.fieldNeedsRefresh(UI.manualReminder.editedSubject)) refreshManualField(pres, 'subject');
       if (lib.fieldNeedsRefresh(UI.manualReminder.editedMessage)) refreshManualField(pres, 'message');
       UI.manualReminder.staleText = kept;
+      UI.manualReminder.staleReason = kept ? (presChanged ? 'presentation' : 'template') : '';
     }
     paintManualStaleNote();
     const supervisor = lib.supervisorState(pres, D.members || [], presToday(), manualRosterIds(), monthsList().length > 0);
@@ -2050,7 +2113,13 @@
         if (!lib.previewIsCurrent(seq, UI.manualReminder.previewSeq)) return;
         if (remote && Array.isArray(remote.recipients)) {
           preview = remote;
-          previewOk = true;
+          const oldDb = lib.oldDatabaseMessage(remote);
+          if (oldDb) {
+            note = oldDb;
+            previewOk = false;
+          } else {
+            previewOk = true;
+          }
           UI.manualReminder.testMode = !!remote.testMode;
         }
       } catch (err) {
@@ -2062,6 +2131,7 @@
     }
     UI.manualReminder.previewLoading = false;
     UI.manualReminder.previewError = note;
+    UI.manualReminder.lastPreview = previewOk ? preview : null;
     const people = document.getElementById('mr-people');
     if (people) people.innerHTML = previewOk || !note ? manualPeopleHtml(preview) : '';
     const testNote = document.getElementById('mr-test');
@@ -2084,6 +2154,7 @@
       submit.disabled = UI.manualReminder.previewLoading || !!note || !previewOk
         || !pres || !lib.audienceChosen(audience) || !((preview.count || 0) > 0);
     }
+    paintManualCopyPreview(previewOk ? preview : null);
   }
   function sleepMs(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -2184,13 +2255,17 @@
       sendId: uuid(),
       editedSubject: false,
       editedMessage: false,
+      templateId: manualTemplateBook().defaultId,
       sending: false,
       previewSeq: 0,
       previewLoading: true,
       testMode: null,
       staleText: false,
+      staleReason: '',
     };
     const name = mname(chosen.memberId);
+    const book = manualTemplateBook();
+    const template = lib.templateById(book, book.defaultId);
     const audience = lib.defaultAudience();
     const checks = [
       ['presenter', 'Presenter', audience.presenter],
@@ -2201,14 +2276,17 @@
     ].map(([id, label, on]) => `<label><input type="checkbox" name="${id}" value="1" data-change="pres-remind" ${on ? 'checked' : ''}>${esc(label)}</label>`).join('');
     openModal('Send reminder', [
       F.select('presId', 'Presentation', list.map((p) => [p.id, lib.presentationLabel(p, mname)]), chosen.id, { req: true, change: 'pres-remind' }),
+      book.templates.length > 1 ? F.select('templateId', 'Email template', book.templates.map((t) => [t.id, t.name]), template.id, { change: 'pres-remind' }) : '',
       `<fieldset class="field" style="border:0;padding:0;margin:0"><legend class="lab" style="font-size:13px;font-weight:700;margin-bottom:4px">Send to</legend><div class="manual-audience">${checks}<p class="small muted" id="mr-sup-reason" style="margin:0"></p></div></fieldset>`,
       '<div id="mr-people"></div>',
       '<p class="note warn" id="mr-test" hidden></p>',
       '<p class="note warn" id="mr-missing" hidden></p>',
       '<p class="note warn manual-stale" id="mr-stale" hidden></p>',
+      '<p class="note warn" id="mr-typo" hidden></p>',
       '<p class="note warn" id="mr-keep" hidden></p>',
-      F.text('subject', 'Subject', lib.defaultSubject(chosen, name), { req: true, maxlength: 180, input: 'pres-remind-text' }),
-      `<div class="field"><label for="f-message">Message</label><textarea id="f-message" name="message" class="manual-message" rows="12" required data-input="pres-remind-text">${esc(lib.defaultMessage(chosen, name))}</textarea><span class="hint">The same text goes to every recipient. You can change it or add to it.</span></div>`,
+      F.text('subject', 'Subject', lib.defaultSubject(chosen, name, template), { req: true, maxlength: 180, input: 'pres-remind-text' }),
+      `<div class="field"><label for="f-message">Message</label><textarea id="f-message" name="message" class="manual-message" rows="12" required data-input="pres-remind-text">${esc(lib.defaultMessage(chosen, name, template))}</textarea><span class="hint">[Name] and [Role] are filled in for each person. You can change the text or add to it.</span></div>`,
+      '<div class="manual-preview" id="mr-preview" hidden></div>',
     ].join(''), {
       wide: true,
       intro: 'Choose the presentation, who should receive it, and edit the message if you need to.',
@@ -2220,6 +2298,7 @@
         if (state.locked && state.continueArgs) return runManualReminderSend(state.continueArgs, state);
         if (state.previewLoading || state.previewError) throw new Error('Wait for the recipient list before sending.');
         if (state.testMode == null) throw new Error('Wait for the recipient list before sending.');
+        if (state.previewError) throw new Error(state.previewError);
         const form = document.getElementById('mform');
         const v = formValues(form);
         const audienceNow = readManualAudience(form);
@@ -2630,11 +2709,68 @@
     }
     return `<section class="panel"><h2>Reminder emails ${button}</h2><p style="margin:0">${status}</p><p class="small muted" style="margin:8px 0 0">The consultant clinic schedule is sent on Sunday at 6:00 in the morning, Riyadh time, and lists that week, from that Sunday through Thursday. The allied-health weekly summary is not scheduled on this site. Presentation reminders are sent every day at 6:00 in the morning, Riyadh time, 30 days and 14 days before a resident talk or course, to the resident and to their supervisor.</p>${log}</section>`;
   }
+  function reminderTemplatesPanel() {
+    const lib = manualLib();
+    const book = lib.readTemplates(cfg().reminderTemplates);
+    const rows = book.templates.map((t) => {
+      const mark = t.id === book.defaultId ? ' <span class="pill">Default</span>' : '';
+      const builtin = t.id === lib.BUILTIN_ID ? ' <span class="muted small">Built in</span>' : '';
+      const make = t.id === book.defaultId ? '' : btn('tpl-default', 'Make default', `data-id="${esc(t.id)}"`, 'sm ghost');
+      const del = t.id === lib.BUILTIN_ID ? '' : btn('tpl-del', 'Delete', `data-id="${esc(t.id)}"`, 'sm danger');
+      return `<div class="item"><div class="main"><b>${esc(t.name)}</b>${mark}${builtin}<span class="small muted">${esc(t.subject)}</span></div><div class="side">${btn('tpl-edit', 'Edit', `data-id="${esc(t.id)}"`, 'sm ghost')}${make}${del}</div></div>`;
+    }).join('');
+    const note = book.malformed ? '<p class="note warn">The saved templates could not be read. The built-in email is being used.</p>' : '';
+    return `<section class="panel"><h2>Email templates ${btn('tpl-add', 'Add', '', 'sm primary')}</h2><p class="small muted" style="margin:0 0 8px">These are the emails Send reminder can start from. The built-in email works even when nothing is saved.</p>${note}<div class="list">${rows}</div></section>`;
+  }
+  function openTemplateEditor(id) {
+    const lib = manualLib();
+    const book = lib.readTemplates(cfg().reminderTemplates);
+    const existing = id ? lib.templateById(book, id) : null;
+    const draft = existing || { id: '', name: '', subject: lib.BUILTIN_SUBJECT, message: lib.BUILTIN_MESSAGE };
+    const tokens = [
+      ['[Name]', 'the person receiving the email'],
+      ['[Role]', 'why that person is receiving it'],
+      ['[Presenter]', 'the presenter'],
+      ['[Date]', 'the presentation date'],
+      ['[Time]', 'the start time'],
+    ];
+    const buttons = tokens.map(([token, label]) => `<button type="button" class="btn sm ghost" data-act="tpl-insert" data-token="${esc(token)}">${esc(token)}</button> <span class="small muted">${esc(label)}</span>`).join('<br>');
+    openModal(existing ? 'Edit email template' : 'Add email template', [
+      F.text('tplName', 'Name', draft.name, { req: true, maxlength: 80 }),
+      F.text('tplSubject', 'Subject', draft.subject, { req: true, maxlength: 180 }),
+      `<div class="field"><label for="f-tplMessage">Message</label><textarea id="f-tplMessage" name="tplMessage" class="manual-message" rows="12" required>${esc(draft.message)}</textarea></div>`,
+      `<div class="field"><span class="lab">Placeholders</span><p class="small muted" style="margin:0">These are filled in when the email is sent. [Name] and [Role] change for each person.</p><div class="manual-tokens">${buttons}</div></div>`,
+    ].join(''), {
+      wide: true,
+      submitLabel: 'Save',
+      extra: '<button type="button" class="btn ghost" data-act="tpl-restore">Restore the original text</button>',
+      onSubmit: async (v) => {
+        const latest = lib.readTemplates(cfg().reminderTemplates);
+        const problem = lib.validateTemplateDraft({ name: v.tplName, subject: v.tplSubject, message: v.tplMessage }, latest, existing ? existing.id : '');
+        if (problem) throw new Error(problem);
+        const next = { templates: latest.templates.slice(), defaultId: latest.defaultId };
+        const saved = {
+          id: existing ? existing.id : ('tpl-' + uuid().replace(/-/g, '').slice(0, 12)),
+          name: String(v.tplName || '').trim(),
+          subject: String(v.tplSubject || '').replace(/[\r\n]+/g, ' ').trim(),
+          message: String(v.tplMessage || '').replace(/\r\n/g, '\n'),
+          builtin: !!(existing && existing.id === lib.BUILTIN_ID),
+        };
+        const at = next.templates.findIndex((row) => row.id === saved.id);
+        if (at >= 0) next.templates[at] = saved;
+        else next.templates.push(saved);
+        await S.saveCfg({ reminderTemplates: lib.packTemplates(next) });
+        return 'Template saved';
+      },
+    });
+    UI.templateEditor = { id: existing ? existing.id : '', original: existing && existing.id === lib.BUILTIN_ID ? lib.builtinTemplate() : draft };
+  }
   function pageSettings() {
     const st = ST();
     let html = head('Settings', 'Clinics, turn orders, holidays and exports.');
     html += `<section class="panel"><h2>Department <span class="muted">shown in the top bar</span>${btn('settings-edit', 'Edit', '', 'sm ghost')}</h2><dl class="kv"><dt>Department</dt><dd>${esc(st.dept || '')}</dd><dt>Hospital</dt><dd>${esc(st.hospital || '')}</dd><dt>Admin name</dt><dd>${esc(st.adminName || '')}</dd><dt>Leave rule</dt><dd>No more than ${esc(st.leaveMax || 2)} at the same time (${esc(st.leaveRare || 3)} in rare situations)</dd></dl></section>`;
     html += reminderPanel();
+    html += reminderTemplatesPanel();
     const cl = clinicsList();
     html += `<section class="panel"><h2>Clinics ${btn('clinic-add', 'Add clinic', '', 'sm primary')}</h2>${cl.length ? `<div class="tw"><table class="t"><thead><tr><th>Day</th><th>Session</th><th>Consultant</th><th>Type</th><th>Starts</th><th class="c">Track new patients</th><th class="c">New patients each time</th><th></th></tr></thead><tbody>${cl.map((c) => `<tr><td>${esc(c.day)}</td><td>${esc(c.half)}</td><td>${esc(mname(c.consultant))}</td><td>${esc(c.label || '—')}</td><td>${c.from ? esc(fmtDY(c.from)) : '—'}</td><td class="c">${c.trackNew ? 'Yes' : '—'}</td><td class="c">${c.trackNew ? esc(clinicSlots(c)) : '—'}</td><td class="acts">${btn('clinic-edit', 'Edit', `data-key="${esc(c.key)}"`, 'sm ghost')}${btn('clinic-del', 'Delete', `data-key="${esc(c.key)}"`, 'sm danger')}</td></tr>`).join('')}</tbody></table></div>` : emptyBox('No clinics yet', '')}</section>`;
     const fx = cfg().fixed || {};
@@ -3616,6 +3752,47 @@
     'pres-remind': (el) => { if (isAdmin()) openManualReminder(el.dataset.id || ''); },
     'pres-remind-reset': () => resetManualReminderText(),
     'pres-remind-new': () => startNewManualReminder(),
+    'tpl-add': () => { if (isAdmin()) openTemplateEditor(''); },
+    'tpl-edit': (el) => { if (isAdmin()) openTemplateEditor(el.dataset.id || ''); },
+    'tpl-default': (el) => {
+      if (!isAdmin()) return;
+      const lib = manualLib();
+      const book = lib.readTemplates(cfg().reminderTemplates);
+      if (!book.templates.some((row) => row.id === el.dataset.id)) return;
+      run(async () => {
+        await S.saveCfg({ reminderTemplates: lib.packTemplates({ templates: book.templates, defaultId: el.dataset.id }) });
+        return 'Default template saved';
+      });
+    },
+    'tpl-del': (el) => {
+      if (!isAdmin()) return;
+      const lib = manualLib();
+      if (el.dataset.id === lib.BUILTIN_ID) { toast('The built-in template cannot be deleted.', true); return; }
+      confirmBox('Delete this template?', 'Send reminder will use the built-in email if this one was the default.', 'Delete', async () => {
+        const book = lib.readTemplates(cfg().reminderTemplates);
+        const templates = book.templates.filter((row) => row.id !== el.dataset.id);
+        const defaultId = book.defaultId === el.dataset.id ? lib.BUILTIN_ID : book.defaultId;
+        await S.saveCfg({ reminderTemplates: lib.packTemplates({ templates, defaultId }) });
+      }, 'Template deleted');
+    },
+    'tpl-insert': (el) => {
+      const area = document.getElementById('f-tplMessage');
+      if (!area) return;
+      const token = el.dataset.token || '';
+      const start = area.selectionStart || 0;
+      const end = area.selectionEnd || 0;
+      area.value = area.value.slice(0, start) + token + area.value.slice(end);
+      area.focus();
+      area.selectionStart = area.selectionEnd = start + token.length;
+    },
+    'tpl-restore': () => {
+      const lib = manualLib();
+      const original = (UI.templateEditor && UI.templateEditor.original) || lib.builtinTemplate();
+      const subject = document.getElementById('f-tplSubject');
+      const message = document.getElementById('f-tplMessage');
+      if (subject) subject.value = original.subject;
+      if (message) message.value = original.message;
+    },
     'pres-view': (el) => { UI.presView = el.dataset.view; render(); },
     'pres-jump': (el) => {
       const t = presToday();
@@ -4020,7 +4197,10 @@
     const el = e.target;
     if (el.dataset && el.dataset.input === 'q') { UI.q = el.value; render(); }
     else if (el.dataset && el.dataset.input === 'gt-span') syncGroupDuration(el);
-    else if (el.dataset && el.dataset.input === 'pres-remind-text') markManualReminderEdited(el);
+    else if (el.dataset && el.dataset.input === 'pres-remind-text') {
+      markManualReminderEdited(el);
+      paintManualCopyPreview(UI.manualReminder && UI.manualReminder.lastPreview);
+    }
   }
   async function onSubmit(e) {
     const form = e.target;
