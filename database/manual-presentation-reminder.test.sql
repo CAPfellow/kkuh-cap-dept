@@ -621,7 +621,9 @@ declare
 begin
   sent := public.admin_manual_reminder_send(
     'p-today', 'send-test-01', true, true, false, false, false,
-    'Reminder subject', 'Hello again', true
+    E'Reminder\nsubject',
+    E'Hello <b>team</b>\n\nLine two',
+    true
   );
   if sent ->> 'already' <> 'true' then
     raise exception 'double click was not treated as already sent: %', sent;
@@ -768,7 +770,7 @@ begin
     );
     raise exception 'mode mismatch was allowed';
   exception when others then
-    if sqlerrm not like '%Test mode changed%' then
+    if sqlerrm not like '%Nothing was sent%' then
       raise;
     end if;
   end;
@@ -802,12 +804,28 @@ begin
     raise exception 'first batch queued %', n;
   end if;
 
-  -- Interrupted here. Resume with the same send id. Later arguments must not
-  -- change the stored audience or text.
+  -- A changed request with the same send id is refused and sends nothing more.
+  begin
+    perform public.admin_manual_reminder_send(
+      'p-later', 'send-batch-01', true, false, false, false, false,
+      'Changed subject', 'Changed message', false
+    );
+    raise exception 'changed request was allowed';
+  exception when others then
+    if sqlerrm not like '%different presentation, audience or message%' then
+      raise;
+    end if;
+  end;
+  select count(*) into n from public.delivered;
+  if n > 5 then
+    raise exception 'changed request queued more mail, delivered %', n;
+  end if;
+
+  -- Interrupted here. Resume with the same send id and the original request.
   loop
     sent := public.admin_manual_reminder_send(
-      'p-today', 'send-batch-01', true, false, false, false, false,
-      'Changed subject', 'Changed message', false
+      'p-today', 'send-batch-01', false, false, false, false, true,
+      'Batch subject', 'Batch message', false
     );
     exit when sent ->> 'remaining' = '0';
   end loop;
@@ -862,6 +880,42 @@ begin
   end if;
 end
 $status$;
+
+-- Test mode changing after a job exists stops the send and reports what was queued.
+update public.config set value = '{"testMode":false}'::jsonb where key = 'reminders';
+delete from public.delivered;
+delete from public.reminder_sent;
+delete from public.manual_reminder_job;
+do $modestop$
+declare
+  sent jsonb;
+  n integer;
+begin
+  sent := public.admin_manual_reminder_send(
+    'p-today', 'send-mode-02', false, false, false, false, true,
+    'Batch subject', 'Batch message', false
+  );
+  select count(*) into n from public.delivered;
+  update public.config set value = '{"testMode":true}'::jsonb where key = 'reminders';
+  begin
+    perform public.admin_manual_reminder_send(
+      'p-today', 'send-mode-02', false, false, false, false, true,
+      'Batch subject', 'Batch message', false
+    );
+    raise exception 'mode change after a job was allowed';
+  exception when others then
+    if sqlerrm not like '%Sending stopped%' or sqlerrm not like '%already queued%' then
+      raise;
+    end if;
+    if sqlerrm like '%Nothing was sent%' then
+      raise exception 'mode change after a job claimed nothing was sent';
+    end if;
+  end;
+  if (select count(*) from public.delivered) <> n then
+    raise exception 'mode change after a job queued more mail';
+  end if;
+end
+$modestop$;
 
 update public.config set value = '{"testMode":true}'::jsonb where key = 'reminders';
 

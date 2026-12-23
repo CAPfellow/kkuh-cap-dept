@@ -56,10 +56,20 @@ assert.strictEqual(lib.staleTextNote(false, false), '');
 assert.strictEqual(lib.previewIsCurrent(2, 2), true);
 assert.strictEqual(lib.previewIsCurrent(1, 2), false, 'an older preview is ignored');
 assert.strictEqual(lib.progressLabel(10, 28), 'Sending 10 of 28');
-assert.strictEqual(lib.resultMessage({ sent: 10, skipped: 2, failed: 1, pending: 0 }), 'Queued 10, skipped 2, failed 1.');
+assert.strictEqual(
+  lib.resultMessage({ sent: 12, skipped: 2, failed: 1, pending: 0, testMode: false }),
+  'Reminder handed to Gmail for 12 people. 1 failed. 2 skipped.'
+);
+assert.strictEqual(
+  lib.resultMessage({ sent: 1, skipped: 0, failed: 0, pending: 0, testMode: true }),
+  'The test copy was handed to Gmail for the admin.'
+);
+assert.doesNotMatch(lib.resultMessage({ sent: 1, skipped: 0, failed: 0, pending: 0, testMode: false }), /skipped|failed/);
 assert.match(lib.resultMessage({ sent: 10, skipped: 0, failed: 0, pending: 3 }), /still being sent/);
 assert.match(lib.resultMessage({ sent: 10, skipped: 0, failed: 0, pending: 3 }), /Settings, Reminder emails/);
 assert.doesNotMatch(lib.resultMessage({ sent: 10, skipped: 0, failed: 0, pending: 0 }), /delivered/i);
+assert.strictEqual(lib.pendingWaitMs, 15000);
+assert.strictEqual(lib.pendingPollMs, 1000);
 
 const audience = lib.defaultAudience();
 assert.deepStrictEqual(audience, {

@@ -76,11 +76,17 @@
     const skipped = Number(status && status.skipped) || 0;
     const failed = Number(status && status.failed) || 0;
     const pending = Number(status && status.pending) || 0;
-    let text = 'Queued ' + sent + ', skipped ' + skipped + ', failed ' + failed + '.';
-    if (pending > 0) {
-      text += ' Some emails are still being sent. The result will show in Settings, Reminder emails.';
+    const parts = [];
+    if (status && status.testMode) {
+      if (sent > 0) parts.push('The test copy was handed to Gmail for the admin.');
+      else if (failed > 0) parts.push('The test copy failed.');
+    } else if (sent > 0) {
+      parts.push('Reminder handed to Gmail for ' + sent + (sent === 1 ? ' person.' : ' people.'));
     }
-    return text;
+    if (failed > 0 && !(status && status.testMode)) parts.push(failed + ' failed.');
+    if (skipped > 0) parts.push(skipped + ' skipped.');
+    if (pending > 0) parts.push('Some emails are still being sent. The result will show in Settings, Reminder emails.');
+    return parts.join(' ') || 'No emails were queued.';
   }
 
   function defaultAudience() {
@@ -185,6 +191,8 @@
     previewIsCurrent,
     progressLabel,
     resultMessage,
+    pendingPollMs: 1000,
+    pendingWaitMs: 15000,
     defaultAudience,
     audienceChosen,
     memberActive,

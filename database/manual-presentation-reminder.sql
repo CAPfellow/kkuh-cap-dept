@@ -82,8 +82,11 @@ create table if not exists public.manual_reminder_job (
   body_html  text not null,
   test_mode  boolean not null,
   people     jsonb not null,
+  audience   jsonb,
   created_at timestamptz not null default now()
 );
+
+alter table public.manual_reminder_job add column if not exists audience jsonb;
 
 alter table public.manual_reminder_job enable row level security;
 revoke all on public.manual_reminder_job from public, anon, authenticated;
@@ -394,13 +397,18 @@ begin
   end if;
 
   v_test := public.reminder_test_mode();
-  if p_test_mode is distinct from v_test then
-    raise exception 'Test mode changed. Close the form and open Send reminder again. Nothing was sent.';
-  end if;
-
   perform pg_advisory_xact_lock(hashtext('manual-reminder-' || v_send));
 
   select * into job from public.manual_reminder_job where send_id = v_send;
+  if p_test_mode is distinct from v_test then
+    if not found then
+      raise exception 'Test mode changed. Close the form and open Send reminder again. Nothing was sent.';
+    end if;
+    raise exception 'Test mode changed. Sending stopped. % emails were already queued.',
+      (select count(*) from public.reminder_sent
+        where kind = 'manual' and item = v_send and status = 'sent');
+  end if;
+
   if not found then
     v_subject := btrim(regexp_replace(coalesce(p_subject, ''), E'[\r\n]+', ' ', 'g'));
     v_subject := left(v_subject, 180);
@@ -418,7 +426,7 @@ begin
 
     v_html := public.reminder_message_html(v_message);
     insert into public.manual_reminder_job (
-      send_id, pres_id, subject, message, body_html, test_mode, people
+      send_id, pres_id, subject, message, body_html, test_mode, people, audience
     )
     select v_send,
            btrim(p_pres_id),
@@ -426,19 +434,46 @@ begin
            v_message,
            v_html,
            v_test,
-           coalesce(jsonb_agg(jsonb_build_object(
-             'id', p.member_id,
-             'name', p.member_name,
-             'email', p.email,
-             'skip', p.skip_note
-           ) order by p.member_name, p.member_id), '[]'::jsonb)
-      from public.reminder_manual_people(
-        p_pres_id, p_presenter, p_supervisor, p_residents, p_consultants, p_everyone
-      ) p;
+           resolved.people,
+           jsonb_build_object(
+             'presenter', coalesce(p_presenter, false),
+             'supervisor', coalesce(p_supervisor, false),
+             'residents', coalesce(p_residents, false),
+             'consultants', coalesce(p_consultants, false),
+             'everyone', coalesce(p_everyone, false)
+           )
+      from (
+        select coalesce(jsonb_agg(jsonb_build_object(
+                 'id', p.member_id,
+                 'name', p.member_name,
+                 'email', p.email,
+                 'skip', p.skip_note
+               ) order by p.member_name, p.member_id), '[]'::jsonb) as people
+          from public.reminder_manual_people(
+            p_pres_id, p_presenter, p_supervisor, p_residents, p_consultants, p_everyone
+          ) p
+      ) resolved;
 
     select * into job from public.manual_reminder_job where send_id = v_send;
-  elsif job.test_mode is distinct from v_test then
-    raise exception 'Test mode changed. Close the form and open Send reminder again. Nothing was sent.';
+  else
+    v_subject := btrim(regexp_replace(coalesce(p_subject, ''), E'[\r\n]+', ' ', 'g'));
+    v_subject := left(v_subject, 180);
+    v_message := replace(replace(coalesce(p_message, ''), E'\r\n', E'\n'), E'\r', E'\n');
+    if job.pres_id is distinct from btrim(coalesce(p_pres_id, ''))
+       or job.subject is distinct from v_subject
+       or job.message is distinct from v_message
+       or (
+         job.audience is not null
+         and job.audience is distinct from jsonb_build_object(
+           'presenter', coalesce(p_presenter, false),
+           'supervisor', coalesce(p_supervisor, false),
+           'residents', coalesce(p_residents, false),
+           'consultants', coalesce(p_consultants, false),
+           'everyone', coalesce(p_everyone, false)
+         )
+       ) then
+      raise exception 'This send already started with a different presentation, audience or message. Continue that send, or start a new reminder.';
+    end if;
   end if;
 
   v_site := coalesce(public.email_cfg() ->> 'site', 'https://kkuh-cap-hub.netlify.app');
@@ -582,7 +617,8 @@ begin
   counts := public.reminder_manual_counts(v_send);
   select * into job from public.manual_reminder_job where send_id = v_send;
   return counts || jsonb_build_object(
-    'testMode', case when found then job.test_mode else public.reminder_test_mode() end
+    'testMode', case when found then job.test_mode else public.reminder_test_mode() end,
+    'stored', found
   );
 end $$;
 
