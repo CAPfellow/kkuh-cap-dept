@@ -48,6 +48,18 @@ assert.match(message, /This is a reminder that/);
 
 assert.strictEqual(lib.defaultsNeedRefresh(false), true, 'unchanged text can refresh');
 assert.strictEqual(lib.defaultsNeedRefresh(true), false, 'edited text is kept');
+assert.strictEqual(lib.fieldNeedsRefresh(false), true, 'an untouched field refreshes');
+assert.strictEqual(lib.fieldNeedsRefresh(true), false, 'an edited field is kept');
+assert.strictEqual(lib.staleTextNote(true, false), 'The text may still name the previous presentation.');
+assert.strictEqual(lib.staleTextNote(false, true), 'The text may still name the previous presentation.');
+assert.strictEqual(lib.staleTextNote(false, false), '');
+assert.strictEqual(lib.previewIsCurrent(2, 2), true);
+assert.strictEqual(lib.previewIsCurrent(1, 2), false, 'an older preview is ignored');
+assert.strictEqual(lib.progressLabel(10, 28), 'Sending 10 of 28');
+assert.strictEqual(lib.resultMessage({ sent: 10, skipped: 2, failed: 1, pending: 0 }), 'Queued 10, skipped 2, failed 1.');
+assert.match(lib.resultMessage({ sent: 10, skipped: 0, failed: 0, pending: 3 }), /still being sent/);
+assert.match(lib.resultMessage({ sent: 10, skipped: 0, failed: 0, pending: 3 }), /Settings, Reminder emails/);
+assert.doesNotMatch(lib.resultMessage({ sent: 10, skipped: 0, failed: 0, pending: 0 }), /delivered/i);
 
 const audience = lib.defaultAudience();
 assert.deepStrictEqual(audience, {

@@ -6,12 +6,17 @@
 
 begin;
 
+drop function if exists public.admin_manual_reminder_status(text);
+drop function if exists public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text, boolean);
 drop function if exists public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text);
 drop function if exists public.admin_manual_reminder_preview(text, boolean, boolean, boolean, boolean, boolean);
+drop function if exists public.reminder_manual_counts(text);
 drop function if exists public.reminder_manual_people(text, boolean, boolean, boolean, boolean, boolean);
 drop function if exists public.reminder_manual_audience_ok(boolean, boolean, boolean, boolean, boolean);
 drop function if exists public.reminder_manual_active(text);
 drop function if exists public.reminder_message_html(text);
+
+drop table if exists public.manual_reminder_job;
 
 delete from public.reminder_sent where kind = 'manual';
 

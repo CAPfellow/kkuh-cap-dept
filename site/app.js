@@ -1977,11 +1977,35 @@
       UI.manualReminder.editedMessage = false;
     }
   }
+  function refreshManualField(pres, field) {
+    const lib = manualLib();
+    const name = pres && pres.memberId ? mname(pres.memberId) : '';
+    if (field === 'subject') {
+      const subject = document.getElementById('f-subject');
+      if (subject) subject.value = lib.defaultSubject(pres, name);
+      if (UI.manualReminder) UI.manualReminder.editedSubject = false;
+    }
+    if (field === 'message') {
+      const message = document.getElementById('f-message');
+      if (message) message.value = lib.defaultMessage(pres, name);
+      if (UI.manualReminder) UI.manualReminder.editedMessage = false;
+    }
+  }
+  function paintManualStaleNote() {
+    const note = document.getElementById('mr-stale');
+    if (!note || !UI.manualReminder) return;
+    const text = manualLib().staleTextNote(UI.manualReminder.editedSubject, UI.manualReminder.editedMessage);
+    const show = !!(UI.manualReminder.staleText && text);
+    note.hidden = !show;
+    note.textContent = show ? text : '';
+  }
   function resetManualReminderText() {
     const form = document.getElementById('mform');
     if (!form || !UI.manualReminder) return;
     const pres = (D.pres || []).find((p) => p.id === (form.presId && form.presId.value));
     fillManualDefaults(pres);
+    UI.manualReminder.staleText = false;
+    paintManualStaleNote();
   }
   function markManualReminderEdited(el) {
     if (!UI.manualReminder || !el) return;
@@ -1996,8 +2020,12 @@
     const pres = (D.pres || []).find((p) => p.id === presId) || null;
     if (UI.manualReminder.presId !== presId) {
       UI.manualReminder.presId = presId;
-      if (lib.defaultsNeedRefresh(UI.manualReminder.editedSubject || UI.manualReminder.editedMessage)) fillManualDefaults(pres);
+      const kept = !!(UI.manualReminder.editedSubject || UI.manualReminder.editedMessage);
+      if (lib.fieldNeedsRefresh(UI.manualReminder.editedSubject)) refreshManualField(pres, 'subject');
+      if (lib.fieldNeedsRefresh(UI.manualReminder.editedMessage)) refreshManualField(pres, 'message');
+      UI.manualReminder.staleText = kept;
     }
+    paintManualStaleNote();
     const supervisor = lib.supervisorState(pres, D.members || [], presToday(), manualRosterIds(), monthsList().length > 0);
     const box = form.querySelector('input[name="supervisor"]');
     const reason = document.getElementById('mr-sup-reason');
@@ -2007,21 +2035,38 @@
     }
     if (reason) reason.textContent = supervisor.enabled ? '' : supervisor.reason;
     const audience = readManualAudience(form);
+    const seq = (UI.manualReminder.previewSeq || 0) + 1;
+    UI.manualReminder.previewSeq = seq;
+    UI.manualReminder.previewLoading = true;
+    UI.manualReminder.previewError = '';
+    const submitNow = form.querySelector('button[type=submit]');
+    if (submitNow) submitNow.disabled = true;
     let preview = localManualPreview(pres, audience);
     let note = '';
+    let previewOk = false;
     if (S && S.manualReminderPreview && pres && lib.audienceChosen(audience)) {
       try {
         const remote = await S.manualReminderPreview(Object.assign({ presId }, audience));
-        if (remote && Array.isArray(remote.recipients)) preview = remote;
+        if (!lib.previewIsCurrent(seq, UI.manualReminder.previewSeq)) return;
+        if (remote && Array.isArray(remote.recipients)) {
+          preview = remote;
+          previewOk = true;
+          UI.manualReminder.testMode = !!remote.testMode;
+        }
       } catch (err) {
-        note = lib.missingRpcMessage(err) || '';
+        if (!lib.previewIsCurrent(seq, UI.manualReminder.previewSeq)) return;
+        note = lib.missingRpcMessage(err) || 'The recipient list could not be loaded. Try again.';
       }
+    } else if (!lib.previewIsCurrent(seq, UI.manualReminder.previewSeq)) {
+      return;
     }
+    UI.manualReminder.previewLoading = false;
+    UI.manualReminder.previewError = note;
     const people = document.getElementById('mr-people');
-    if (people) people.innerHTML = manualPeopleHtml(preview);
+    if (people) people.innerHTML = previewOk || !note ? manualPeopleHtml(preview) : '';
     const testNote = document.getElementById('mr-test');
     if (testNote) {
-      const testOn = reminderTestOn();
+      const testOn = UI.manualReminder.testMode === true;
       testNote.hidden = !testOn;
       testNote.textContent = testOn
         ? 'Test mode is on. Only the admin receives a [TEST] copy. Nobody else is emailed.'
@@ -2034,8 +2079,10 @@
     }
     const submit = form.querySelector('button[type=submit]');
     if (submit) {
-      submit.textContent = lib.sendButtonLabel(preview.count || 0, reminderTestOn());
-      submit.disabled = !pres || !lib.audienceChosen(audience) || !((preview.count || 0) > 0);
+      const testOn = UI.manualReminder.testMode === true;
+      submit.textContent = lib.sendButtonLabel(preview.count || 0, testOn);
+      submit.disabled = UI.manualReminder.previewLoading || !!note || !previewOk
+        || !pres || !lib.audienceChosen(audience) || !((preview.count || 0) > 0);
     }
   }
   function openManualReminder(presId) {
@@ -2050,6 +2097,10 @@
       editedSubject: false,
       editedMessage: false,
       sending: false,
+      previewSeq: 0,
+      previewLoading: true,
+      testMode: null,
+      staleText: false,
     };
     const name = mname(chosen.memberId);
     const audience = lib.defaultAudience();
@@ -2066,15 +2117,18 @@
       '<div id="mr-people"></div>',
       '<p class="note warn" id="mr-test" hidden></p>',
       '<p class="note warn" id="mr-missing" hidden></p>',
+      '<p class="note warn manual-stale" id="mr-stale" hidden></p>',
       F.text('subject', 'Subject', lib.defaultSubject(chosen, name), { req: true, maxlength: 180, input: 'pres-remind-text' }),
       `<div class="field"><label for="f-message">Message</label><textarea id="f-message" name="message" class="manual-message" rows="12" required data-input="pres-remind-text">${esc(lib.defaultMessage(chosen, name))}</textarea><span class="hint">The same text goes to every recipient. You can change it or add to it.</span></div>`,
     ].join(''), {
       wide: true,
       intro: 'Choose the presentation, who should receive it, and edit the message if you need to.',
-      submitLabel: reminderTestOn() ? 'Send test copy to the admin' : 'Send to 1 person',
+      submitLabel: 'Send reminder',
       extra: '<button type="button" class="btn ghost" data-act="pres-remind-reset">Reset to default</button>',
       onSubmit: async () => {
         if (!UI.manualReminder || UI.manualReminder.sending) throw new Error('This reminder is already being sent.');
+        if (UI.manualReminder.previewLoading || UI.manualReminder.previewError) throw new Error('Wait for the recipient list before sending.');
+        if (UI.manualReminder.testMode == null) throw new Error('Wait for the recipient list before sending.');
         const form = document.getElementById('mform');
         const v = formValues(form);
         const audienceNow = readManualAudience(form);
@@ -2082,24 +2136,31 @@
         if (!lib.audienceChosen(audienceNow)) throw new Error('Choose who should receive the reminder.');
         if (!v.subject) throw new Error('Write a subject.');
         if (!v.message) throw new Error('Write a message.');
-        if (!S || !S.manualReminderSend) throw new Error('The send reminder database update is not installed yet. Ask for that update before sending.');
+        if (!S || !S.manualReminderSend || !S.manualReminderStatus) throw new Error('The send reminder database update is not installed yet. Ask for that update before sending.');
         UI.manualReminder.sending = true;
+        const submit = form && form.querySelector('button[type=submit]');
+        const displayedMode = UI.manualReminder.testMode === true;
         try {
-          const result = await S.manualReminderSend({
-            presId: v.presId,
-            sendId: UI.manualReminder.sendId,
-            subject: v.subject,
-            message: v.message,
-            presenter: audienceNow.presenter,
-            supervisor: audienceNow.supervisor,
-            residents: audienceNow.residents,
-            consultants: audienceNow.consultants,
-            everyone: audienceNow.everyone,
-          });
-          const sent = Number(result && result.sent) || 0;
-          const skipped = Number(result && result.skipped) || 0;
-          const failed = Number(result && result.failed) || 0;
-          return `Sent ${sent}, skipped ${skipped}, failed ${failed}.`;
+          let result = null;
+          do {
+            result = await S.manualReminderSend({
+              presId: v.presId,
+              sendId: UI.manualReminder.sendId,
+              subject: v.subject,
+              message: v.message,
+              testMode: displayedMode,
+              presenter: audienceNow.presenter,
+              supervisor: audienceNow.supervisor,
+              residents: audienceNow.residents,
+              consultants: audienceNow.consultants,
+              everyone: audienceNow.everyone,
+            });
+            if (submit) submit.textContent = lib.progressLabel(result.handled || 0, result.total || 0);
+            if ((Number(result.remaining) || 0) > 0) await new Promise((resolve) => setTimeout(resolve, 400));
+          } while ((Number(result && result.remaining) || 0) > 0);
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+          const status = await S.manualReminderStatus(UI.manualReminder.sendId);
+          return lib.resultMessage(status);
         } catch (err) {
           UI.manualReminder.sending = false;
           const missing = lib.missingRpcMessage(err);

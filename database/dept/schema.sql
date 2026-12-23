@@ -5552,6 +5552,24 @@ alter table public.reminder_sent
   ));
 
 
+create table if not exists public.manual_reminder_job (
+  send_id    text primary key check (char_length(send_id) between 8 and 80),
+  pres_id    text not null,
+  subject    text not null,
+  message    text not null,
+  body_html  text not null,
+  test_mode  boolean not null,
+  people     jsonb not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.manual_reminder_job enable row level security;
+revoke all on public.manual_reminder_job from public, anon, authenticated;
+
+comment on table public.manual_reminder_job is
+  'Frozen recipient list, subject and message for one manual reminder send. Written only by the admin send function.';
+
+
 -- Turn a plain message into HTML. The text is escaped. Blank lines start a
 -- new paragraph. Other line breaks become <br>.
 create or replace function public.reminder_message_html(p_text text) returns text
@@ -5581,8 +5599,6 @@ begin
 end $$;
 
 
--- Active department people who can receive a manual reminder.
--- Uses the same active rule as the rest of the schema.
 create or replace function public.reminder_manual_active(p_id text) returns boolean
 language sql stable security definer set search_path = public as $$
   select coalesce(public.member_active_on(p_id, public.riyadh_today()), false);
@@ -5605,7 +5621,6 @@ language sql immutable set search_path = public as $$
 $$;
 
 
--- Resolve who would receive a manual reminder. Internal.
 create or replace function public.reminder_manual_people(
   p_pres_id text,
   p_presenter boolean,
@@ -5671,6 +5686,78 @@ begin
     from chosen c
     left join lateral public.reminder_person_email(c.id) pe on true
    order by c.sort, c.name, c.id;
+end $$;
+
+
+create or replace function public.reminder_manual_counts(p_send_id text)
+returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_sent integer := 0;
+  v_skipped integer := 0;
+  v_failed integer := 0;
+  v_pending integer := 0;
+  v_remaining integer := 0;
+  v_total integer := 0;
+  job public.manual_reminder_job%rowtype;
+begin
+  select count(*) filter (where status = 'sent'),
+         count(*) filter (where status = 'skipped'),
+         count(*) filter (where status = 'failed')
+    into v_sent, v_skipped, v_failed
+    from public.reminder_sent
+   where kind = 'manual' and item = p_send_id;
+
+  if to_regclass('net._http_response') is not null then
+    select count(*) into v_pending
+      from public.reminder_sent s
+     where s.kind = 'manual'
+       and s.item = p_send_id
+       and s.status = 'sent'
+       and s.request_id is not null
+       and not exists (
+         select 1 from net._http_response resp where resp.id = s.request_id
+       );
+  end if;
+
+  select * into job from public.manual_reminder_job where send_id = p_send_id;
+  if found then
+    if job.test_mode then
+      v_total := 1;
+      if exists (
+        select 1 from public.reminder_sent
+         where kind = 'manual' and item = p_send_id and target = 'admin'
+      ) then
+        v_remaining := 0;
+      else
+        v_remaining := 1;
+      end if;
+    else
+      select count(*) into v_total
+        from jsonb_array_elements(job.people) p
+       where coalesce(p ->> 'skip', '') = '';
+      select count(*) into v_remaining
+        from jsonb_array_elements(job.people) p
+       where coalesce(p ->> 'skip', '') = ''
+         and not exists (
+           select 1 from public.reminder_sent s
+            where s.kind = 'manual'
+              and s.item = p_send_id
+              and s.target = p ->> 'id'
+         );
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'sent', v_sent,
+    'skipped', v_skipped,
+    'failed', v_failed,
+    'pending', v_pending,
+    'remaining', v_remaining,
+    'total', v_total,
+    'handled', greatest(v_total - v_remaining, 0),
+    'done', v_remaining = 0
+  );
 end $$;
 
 
@@ -5742,6 +5829,8 @@ begin
 end $$;
 
 
+drop function if exists public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text);
+
 create or replace function public.admin_manual_reminder_send(
   p_pres_id text,
   p_send_id text,
@@ -5751,7 +5840,8 @@ create or replace function public.admin_manual_reminder_send(
   p_consultants boolean,
   p_everyone boolean,
   p_subject text,
-  p_message text
+  p_message text,
+  p_test_mode boolean
 ) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
@@ -5765,88 +5855,94 @@ declare
   v_site text;
   v_to text;
   v_id bigint;
-  v_note text;
   v_names text := '';
-  v_sent integer := 0;
-  v_skipped integer := 0;
-  v_failed integer := 0;
+  v_batch integer := 0;
+  v_limit integer := 5;
+  job public.manual_reminder_job%rowtype;
+  person jsonb;
   r record;
-  pr public.presentations%rowtype;
+  counts jsonb;
 begin
   if auth.uid() is null or public.app_role() is distinct from 'admin' then
     raise exception 'Only the admin can send a presentation reminder.' using errcode = '42501';
   end if;
 
-  -- Keep a batch of about 40 people inside the API timeout.
-  perform set_config('statement_timeout', '60000', true);
-
   if v_send !~ '^[A-Za-z0-9._-]{8,80}$' then
     raise exception 'The send could not be started. Close the form and try again.';
   end if;
 
-  v_subject := btrim(regexp_replace(coalesce(p_subject, ''), E'[\r\n]+', ' ', 'g'));
-  v_subject := left(v_subject, 180);
-  if v_subject = '' then
-    raise exception 'Write a subject.';
-  end if;
-
-  v_message := replace(replace(coalesce(p_message, ''), E'\r\n', E'\n'), E'\r', E'\n');
-  if btrim(v_message) = '' then
-    raise exception 'Write a message.';
-  end if;
-  if char_length(v_message) > 8000 then
-    raise exception 'The message is too long.';
-  end if;
-
-  -- Same send id: a double click returns the first result and does not send again.
-  perform pg_advisory_xact_lock(hashtext('manual-reminder-' || v_send));
-  if exists (
-    select 1 from public.reminder_sent s
-     where s.kind = 'manual' and s.item = v_send
-  ) then
-    select count(*) filter (where status = 'sent'),
-           count(*) filter (where status = 'skipped'),
-           count(*) filter (where status = 'failed')
-      into v_sent, v_skipped, v_failed
-      from public.reminder_sent
-     where kind = 'manual' and item = v_send;
-    return jsonb_build_object(
-      'sent', v_sent,
-      'skipped', v_skipped,
-      'failed', v_failed,
-      'testMode', public.reminder_test_mode(),
-      'already', true
-    );
-  end if;
-
-  select * into pr from public.presentations where id = btrim(coalesce(p_pres_id, ''));
-  if not found then
-    raise exception 'That presentation is no longer on the list.';
-  end if;
-
-  v_html := public.reminder_message_html(v_message);
   v_test := public.reminder_test_mode();
-  v_site := coalesce(public.email_cfg() ->> 'site', 'https://kkuh-cap-hub.netlify.app');
+  if p_test_mode is distinct from v_test then
+    raise exception 'Test mode changed. Close the form and open Send reminder again. Nothing was sent.';
+  end if;
 
+  perform pg_advisory_xact_lock(hashtext('manual-reminder-' || v_send));
+
+  select * into job from public.manual_reminder_job where send_id = v_send;
+  if not found then
+    v_subject := btrim(regexp_replace(coalesce(p_subject, ''), E'[\r\n]+', ' ', 'g'));
+    v_subject := left(v_subject, 180);
+    if v_subject = '' then
+      raise exception 'Write a subject.';
+    end if;
+
+    v_message := replace(replace(coalesce(p_message, ''), E'\r\n', E'\n'), E'\r', E'\n');
+    if btrim(v_message) = '' then
+      raise exception 'Write a message.';
+    end if;
+    if char_length(v_message) > 8000 then
+      raise exception 'The message is too long.';
+    end if;
+
+    v_html := public.reminder_message_html(v_message);
+    insert into public.manual_reminder_job (
+      send_id, pres_id, subject, message, body_html, test_mode, people
+    )
+    select v_send,
+           btrim(p_pres_id),
+           v_subject,
+           v_message,
+           v_html,
+           v_test,
+           coalesce(jsonb_agg(jsonb_build_object(
+             'id', p.member_id,
+             'name', p.member_name,
+             'email', p.email,
+             'skip', p.skip_note
+           ) order by p.member_name, p.member_id), '[]'::jsonb)
+      from public.reminder_manual_people(
+        p_pres_id, p_presenter, p_supervisor, p_residents, p_consultants, p_everyone
+      ) p;
+
+    select * into job from public.manual_reminder_job where send_id = v_send;
+  elsif job.test_mode is distinct from v_test then
+    raise exception 'Test mode changed. Close the form and open Send reminder again. Nothing was sent.';
+  end if;
+
+  v_site := coalesce(public.email_cfg() ->> 'site', 'https://kkuh-cap-hub.netlify.app');
   perform public.reminder_record_http_errors();
 
-  if v_test then
-    for r in
-      select * from public.reminder_manual_people(
-        p_pres_id, p_presenter, p_supervisor, p_residents, p_consultants, p_everyone
-      )
+  if job.test_mode then
+    if exists (
+      select 1 from public.reminder_sent
+       where kind = 'manual' and item = v_send and target = 'admin'
+    ) then
+      counts := public.reminder_manual_counts(v_send);
+      return counts || jsonb_build_object('testMode', true, 'already', true);
+    end if;
+
+    for person in select value from jsonb_array_elements(job.people)
     loop
-      if r.skip_note is not null then
+      if coalesce(person ->> 'skip', '') <> '' then
         perform public.reminder_log(
-          'manual', r.member_id, v_send, v_today, r.email, null, 'skipped',
-          v_subject, r.skip_note, null
+          'manual', person ->> 'id', v_send, v_today, person ->> 'email', null, 'skipped',
+          job.subject, person ->> 'skip', null
         );
-        v_skipped := v_skipped + 1;
       else
         if v_names <> '' then
           v_names := v_names || ', ';
         end if;
-        v_names := v_names || r.member_name;
+        v_names := v_names || coalesce(person ->> 'name', '');
       end if;
     end loop;
 
@@ -5854,94 +5950,117 @@ begin
     if coalesce(v_admin, '') = '' then
       perform public.reminder_log(
         'manual', 'admin', v_send, v_today, null, null, 'failed',
-        v_subject, 'test mode is on and the admin has no email', null
+        job.subject, 'test mode is on and the admin has no email', null
       );
-      return jsonb_build_object(
-        'sent', 0, 'skipped', v_skipped, 'failed', 1, 'testMode', true, 'already', false
-      );
+    else
+      begin
+        v_id := public.reminder_send_gmail(
+          v_admin,
+          '[TEST] ' || job.subject,
+          public.email_wrap(
+            '<p style="margin:0 0 14px;padding:8px 10px;background:#fbeac6;border-radius:8px"><b>Test mode.</b> This message would have gone to '
+            || public.h(coalesce(nullif(v_names, ''), 'nobody'))
+            || '.</p>' || job.body_html,
+            v_site
+          )
+        );
+        perform public.reminder_log(
+          'manual', 'admin', v_send, v_today, nullif(v_names, ''), v_admin, 'sent',
+          '[TEST] ' || job.subject, 'test mode', v_id
+        );
+      exception when others then
+        perform public.reminder_log(
+          'manual', 'admin', v_send, v_today, nullif(v_names, ''), v_admin, 'failed',
+          '[TEST] ' || job.subject, left(sqlerrm, 500), null
+        );
+      end;
     end if;
 
-    begin
-      v_id := public.reminder_send_gmail(
-        v_admin,
-        '[TEST] ' || v_subject,
-        public.email_wrap(
-          '<p style="margin:0 0 14px;padding:8px 10px;background:#fbeac6;border-radius:8px"><b>Test mode.</b> This message would have gone to '
-          || public.h(coalesce(nullif(v_names, ''), 'nobody'))
-          || '.</p>' || v_html,
-          v_site
-        )
-      );
-      perform public.reminder_log(
-        'manual', 'admin', v_send, v_today, nullif(v_names, ''), v_admin, 'sent',
-        '[TEST] ' || v_subject, 'test mode', v_id
-      );
-      v_sent := 1;
-    exception when others then
-      perform public.reminder_log(
-        'manual', 'admin', v_send, v_today, nullif(v_names, ''), v_admin, 'failed',
-        '[TEST] ' || v_subject, left(sqlerrm, 500), null
-      );
-      v_failed := 1;
-    end;
-
-    return jsonb_build_object(
-      'sent', v_sent, 'skipped', v_skipped, 'failed', v_failed, 'testMode', true, 'already', false
-    );
+    counts := public.reminder_manual_counts(v_send);
+    return counts || jsonb_build_object('testMode', true, 'already', false);
   end if;
 
   if coalesce((public.email_cfg() ->> 'on')::boolean, false) is not true then
-    for r in
-      select * from public.reminder_manual_people(
-        p_pres_id, p_presenter, p_supervisor, p_residents, p_consultants, p_everyone
-      )
+    for person in select value from jsonb_array_elements(job.people)
     loop
-      perform public.reminder_log(
-        'manual', r.member_id, v_send, v_today, r.email, null, 'skipped',
-        v_subject, 'email is switched off', null
-      );
-      v_skipped := v_skipped + 1;
+      if not exists (
+        select 1 from public.reminder_sent s
+         where s.kind = 'manual' and s.item = v_send and s.target = person ->> 'id'
+      ) then
+        perform public.reminder_log(
+          'manual', person ->> 'id', v_send, v_today, person ->> 'email', null, 'skipped',
+          job.subject, 'email is switched off', null
+        );
+      end if;
     end loop;
-    return jsonb_build_object(
-      'sent', 0, 'skipped', v_skipped, 'failed', 0, 'testMode', false, 'already', false
-    );
+    counts := public.reminder_manual_counts(v_send);
+    return counts || jsonb_build_object('testMode', false, 'already', false);
   end if;
 
-  for r in
-    select * from public.reminder_manual_people(
-      p_pres_id, p_presenter, p_supervisor, p_residents, p_consultants, p_everyone
-    )
+  for person in select value from jsonb_array_elements(job.people)
   loop
-    if r.skip_note is not null then
-      perform public.reminder_log(
-        'manual', r.member_id, v_send, v_today, r.email, null, 'skipped',
-        v_subject, r.skip_note, null
-      );
-      v_skipped := v_skipped + 1;
+    if exists (
+      select 1 from public.reminder_sent s
+       where s.kind = 'manual' and s.item = v_send and s.target = person ->> 'id'
+    ) then
       continue;
     end if;
 
-    v_to := btrim(r.email);
+    if coalesce(person ->> 'skip', '') <> '' then
+      perform public.reminder_log(
+        'manual', person ->> 'id', v_send, v_today, person ->> 'email', null, 'skipped',
+        job.subject, person ->> 'skip', null
+      );
+      continue;
+    end if;
+
+    if v_batch >= v_limit then
+      exit;
+    end if;
+
+    v_to := btrim(coalesce(person ->> 'email', ''));
     begin
       v_id := public.reminder_send_gmail(
-        v_to, v_subject, public.email_wrap(v_html, v_site)
+        v_to, job.subject, public.email_wrap(job.body_html, v_site)
       );
       perform public.reminder_log(
-        'manual', r.member_id, v_send, v_today, v_to, v_to, 'sent',
-        v_subject, 'presentation ' || pr.id, v_id
+        'manual', person ->> 'id', v_send, v_today, v_to, v_to, 'sent',
+        job.subject, 'presentation ' || job.pres_id, v_id
       );
-      v_sent := v_sent + 1;
     exception when others then
       perform public.reminder_log(
-        'manual', r.member_id, v_send, v_today, v_to, v_to, 'failed',
-        v_subject, left(sqlerrm, 500), null
+        'manual', person ->> 'id', v_send, v_today, v_to, v_to, 'failed',
+        job.subject, left(sqlerrm, 500), null
       );
-      v_failed := v_failed + 1;
     end;
+    v_batch := v_batch + 1;
   end loop;
 
-  return jsonb_build_object(
-    'sent', v_sent, 'skipped', v_skipped, 'failed', v_failed, 'testMode', false, 'already', false
+  counts := public.reminder_manual_counts(v_send);
+  return counts || jsonb_build_object('testMode', false, 'already', false);
+end $$;
+
+
+create or replace function public.admin_manual_reminder_status(p_send_id text)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_send text := btrim(coalesce(p_send_id, ''));
+  counts jsonb;
+  job public.manual_reminder_job%rowtype;
+begin
+  if auth.uid() is null or public.app_role() is distinct from 'admin' then
+    raise exception 'Only the admin can send a presentation reminder.' using errcode = '42501';
+  end if;
+  if v_send !~ '^[A-Za-z0-9._-]{8,80}$' then
+    raise exception 'The send could not be started. Close the form and try again.';
+  end if;
+
+  perform public.reminder_record_http_errors();
+  counts := public.reminder_manual_counts(v_send);
+  select * into job from public.manual_reminder_job where send_id = v_send;
+  return counts || jsonb_build_object(
+    'testMode', case when found then job.test_mode else public.reminder_test_mode() end
   );
 end $$;
 
@@ -5950,19 +6069,24 @@ revoke all on function public.reminder_message_html(text) from public, anon, aut
 revoke all on function public.reminder_manual_active(text) from public, anon, authenticated;
 revoke all on function public.reminder_manual_audience_ok(boolean, boolean, boolean, boolean, boolean) from public, anon, authenticated;
 revoke all on function public.reminder_manual_people(text, boolean, boolean, boolean, boolean, boolean) from public, anon, authenticated;
+revoke all on function public.reminder_manual_counts(text) from public, anon, authenticated;
 
 revoke all on function public.admin_manual_reminder_preview(text, boolean, boolean, boolean, boolean, boolean) from public, anon, authenticated;
-revoke all on function public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text) from public, anon, authenticated;
+revoke all on function public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text, boolean) from public, anon, authenticated;
+revoke all on function public.admin_manual_reminder_status(text) from public, anon, authenticated;
 
 grant execute on function public.admin_manual_reminder_preview(text, boolean, boolean, boolean, boolean, boolean) to authenticated;
-grant execute on function public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text) to authenticated;
+grant execute on function public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text, boolean) to authenticated;
+grant execute on function public.admin_manual_reminder_status(text) to authenticated;
 
 comment on function public.admin_manual_reminder_preview(text, boolean, boolean, boolean, boolean, boolean) is
   'Admin preview of a manual presentation reminder. Resolves recipients on the server. Does not send email.';
 
-comment on function public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text) is
-  'Admin send of a manual presentation reminder. Test mode sends one admin copy. Live mode sends one email per person through Gmail SMTP. A repeated send id does not send twice.';
+comment on function public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text, boolean) is
+  'Admin send of one batch of a manual presentation reminder. The first call stores the recipients, subject and message. Later calls use that stored copy. Test mode sends one admin copy.';
 
+comment on function public.admin_manual_reminder_status(text) is
+  'Admin status for one manual reminder send. Records later mail errors and returns queued, skipped, failed and still-waiting counts.';
 
 
 commit;

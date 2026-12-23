@@ -69,8 +69,10 @@ for (const byte of manualRollback) {
 const manualMigration = manualSql.toString('utf8');
 assert.match(manualMigration, /admin_manual_reminder_send/);
 assert.match(manualMigration, /admin_manual_reminder_preview/);
+assert.match(manualMigration, /admin_manual_reminder_status/);
 assert.match(manualMigration, /reminder_send_gmail/);
 assert.match(manualMigration, /'manual'/);
+assert.doesNotMatch(manualMigration, /statement_timeout/);
 assert.doesNotMatch(manualMigration, /email_send/);
 assert.doesNotMatch(manualMigration, /cron\.schedule/);
 

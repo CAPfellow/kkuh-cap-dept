@@ -52,6 +52,37 @@
     return !edited;
   }
 
+  function fieldNeedsRefresh(edited) {
+    return !edited;
+  }
+
+  function staleTextNote(editedSubject, editedMessage) {
+    if (editedSubject || editedMessage) {
+      return 'The text may still name the previous presentation.';
+    }
+    return '';
+  }
+
+  function previewIsCurrent(seq, current) {
+    return seq === current;
+  }
+
+  function progressLabel(handled, total) {
+    return 'Sending ' + (Number(handled) || 0) + ' of ' + (Number(total) || 0);
+  }
+
+  function resultMessage(status) {
+    const sent = Number(status && status.sent) || 0;
+    const skipped = Number(status && status.skipped) || 0;
+    const failed = Number(status && status.failed) || 0;
+    const pending = Number(status && status.pending) || 0;
+    let text = 'Queued ' + sent + ', skipped ' + skipped + ', failed ' + failed + '.';
+    if (pending > 0) {
+      text += ' Some emails are still being sent. The result will show in Settings, Reminder emails.';
+    }
+    return text;
+  }
+
   function defaultAudience() {
     return { presenter: true, supervisor: false, residents: false, consultants: false, everyone: false };
   }
@@ -149,6 +180,11 @@
     defaultSubject,
     defaultMessage,
     defaultsNeedRefresh,
+    fieldNeedsRefresh,
+    staleTextNote,
+    previewIsCurrent,
+    progressLabel,
+    resultMessage,
     defaultAudience,
     audienceChosen,
     memberActive,

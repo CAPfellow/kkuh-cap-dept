@@ -130,8 +130,38 @@ language sql stable as $$
   select coalesce(nullif(current_setting('test.role', true), ''), 'admin');
 $$;
 
+create schema if not exists net;
+create table if not exists net._http_response (
+  id bigint primary key,
+  status_code integer,
+  content text,
+  error_msg text,
+  timed_out boolean
+);
+alter table net._http_response add column if not exists error_msg text;
+alter table net._http_response add column if not exists timed_out boolean;
+
 create or replace function public.reminder_record_http_errors() returns void
-language sql as $$ select; $$;
+language plpgsql as $$
+begin
+  update public.reminder_sent s
+     set status = 'failed',
+         note = left(coalesce(
+           nullif(resp.error_msg, ''),
+           case when coalesce(resp.timed_out, false) then 'timed out waiting for reminder-mail'
+                else 'reminder-mail HTTP ' || coalesce(resp.status_code::text, '?')
+           end
+         ), 500)
+    from net._http_response resp
+   where s.status = 'sent'
+     and s.request_id is not null
+     and s.request_id = resp.id
+     and (
+       coalesce(resp.status_code, 0) >= 400
+       or coalesce(resp.error_msg, '') <> ''
+       or coalesce(resp.timed_out, false)
+     );
+end $$;
 
 create or replace function public.reminder_test_mode() returns boolean
 language sql stable as $$
@@ -471,7 +501,7 @@ begin
   end;
   begin
     perform public.admin_manual_reminder_send(
-      'p-today', 'send-deny-01', true, false, false, false, false, 'Subject', 'Message'
+      'p-today', 'send-deny-01', true, false, false, false, false, 'Subject', 'Message', true
     );
     raise exception 'resident was allowed to send';
   exception when insufficient_privilege then
@@ -490,7 +520,7 @@ do $anon$
 begin
   begin
     perform public.admin_manual_reminder_send(
-      'p-today', 'send-anon-01', true, false, false, false, false, 'Subject', 'Message'
+      'p-today', 'send-anon-01', true, false, false, false, false, 'Subject', 'Message', true
     );
     raise exception 'signed-out caller was allowed to send';
   exception when insufficient_privilege then
@@ -506,14 +536,20 @@ select set_config('test.uid', '00000000-0000-4000-8000-000000000001', false);
 
 do $grants$
 begin
-  if has_function_privilege('anon', 'public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text)', 'execute') then
+  if has_function_privilege('anon', 'public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text, boolean)', 'execute') then
     raise exception 'anon can execute the send function';
   end if;
   if has_function_privilege('anon', 'public.admin_manual_reminder_preview(text, boolean, boolean, boolean, boolean, boolean)', 'execute') then
     raise exception 'anon can execute the preview function';
   end if;
-  if not has_function_privilege('authenticated', 'public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text)', 'execute') then
+  if not has_function_privilege('authenticated', 'public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text, boolean)', 'execute') then
     raise exception 'authenticated cannot execute the send function';
+  end if;
+  if has_function_privilege('anon', 'public.admin_manual_reminder_status(text)', 'execute') then
+    raise exception 'anon can execute the status function';
+  end if;
+  if not has_function_privilege('authenticated', 'public.admin_manual_reminder_status(text)', 'execute') then
+    raise exception 'authenticated cannot execute the status function';
   end if;
 end
 $grants$;
@@ -545,7 +581,8 @@ begin
   sent := public.admin_manual_reminder_send(
     'p-today', 'send-test-01', true, true, false, false, false,
     E'Reminder\nsubject',
-    E'Hello <b>team</b>\n\nLine two'
+    E'Hello <b>team</b>\n\nLine two',
+    true
   );
   if sent ->> 'sent' <> '1' then
     raise exception 'test mode should send one copy: %', sent;
@@ -584,7 +621,7 @@ declare
 begin
   sent := public.admin_manual_reminder_send(
     'p-today', 'send-test-01', true, true, false, false, false,
-    'Reminder subject', 'Hello again'
+    'Reminder subject', 'Hello again', true
   );
   if sent ->> 'already' <> 'true' then
     raise exception 'double click was not treated as already sent: %', sent;
@@ -604,7 +641,7 @@ declare
 begin
   sent := public.admin_manual_reminder_send(
     'p-today', 'send-test-02', true, false, false, false, false,
-    'Reminder subject', 'Second send'
+    'Reminder subject', 'Second send', true
   );
   if sent ->> 'already' <> 'false' or sent ->> 'sent' <> '1' then
     raise exception 'deliberate resend failed: %', sent;
@@ -629,7 +666,7 @@ declare
 begin
   sent := public.admin_manual_reminder_send(
     'p-today', 'send-live-01', true, true, false, false, false,
-    'Live subject', 'Live message'
+    'Live subject', 'Live message', false
   );
   if sent ->> 'sent' <> '1' or sent ->> 'failed' <> '1' then
     raise exception 'live send counts %', sent;
@@ -665,7 +702,7 @@ declare
 begin
   sent := public.admin_manual_reminder_send(
     'p-today', 'send-off-01', true, false, false, false, false,
-    'Off subject', 'Off message'
+    'Off subject', 'Off message', false
   );
   if sent ->> 'sent' <> '0' or sent ->> 'skipped' <> '1' then
     raise exception 'email off counts %', sent;
@@ -695,7 +732,7 @@ declare
 begin
   perform public.admin_manual_reminder_send(
     'p-auto30', 'send-auto-01', true, false, false, false, false,
-    'Manual first', 'Manual message'
+    'Manual first', 'Manual message', true
   );
   n := public.send_supervisor_reminders();
   if n < 1 then
@@ -716,14 +753,132 @@ begin
 end
 $auto$;
 
+
+-- Mode mismatch sends nothing.
+update public.config set value = '{"testMode":true}'::jsonb where key = 'reminders';
+delete from public.delivered;
+delete from public.reminder_sent;
+delete from public.manual_reminder_job;
+do $mode$
+begin
+  begin
+    perform public.admin_manual_reminder_send(
+      'p-today', 'send-mode-01', true, false, false, false, false,
+      'Mode subject', 'Mode message', false
+    );
+    raise exception 'mode mismatch was allowed';
+  exception when others then
+    if sqlerrm not like '%Test mode changed%' then
+      raise;
+    end if;
+  end;
+  if exists (select 1 from public.delivered) or exists (select 1 from public.manual_reminder_job) then
+    raise exception 'mode mismatch still stored or sent';
+  end if;
+end
+$mode$;
+
+-- Live batches: first call queues at most 5 people. A later call with a
+-- different audience and text still uses the stored list and message.
+update public.config set value = '{"testMode":false}'::jsonb where key = 'reminders';
+delete from public.delivered;
+delete from public.reminder_sent;
+delete from public.manual_reminder_job;
+do $batch$
+declare
+  sent jsonb;
+  n integer;
+  html text;
+begin
+  sent := public.admin_manual_reminder_send(
+    'p-today', 'send-batch-01', false, false, false, false, true,
+    'Batch subject', 'Batch message', false
+  );
+  if sent ->> 'remaining' = '0' then
+    raise exception 'first everyone batch finished too soon: %', sent;
+  end if;
+  select count(*) into n from public.delivered;
+  if n > 5 or n < 1 then
+    raise exception 'first batch queued %', n;
+  end if;
+
+  -- Interrupted here. Resume with the same send id. Later arguments must not
+  -- change the stored audience or text.
+  loop
+    sent := public.admin_manual_reminder_send(
+      'p-today', 'send-batch-01', true, false, false, false, false,
+      'Changed subject', 'Changed message', false
+    );
+    exit when sent ->> 'remaining' = '0';
+  end loop;
+
+  select count(*) into n from public.delivered;
+  if n < 6 then
+    raise exception 'resume did not finish the stored audience, delivered %', n;
+  end if;
+  if exists (select 1 from public.delivered where subject <> 'Batch subject') then
+    raise exception 'later batch changed the subject';
+  end if;
+  select d.body_html into html from public.delivered d limit 1;
+  if html not like '%Batch message%' or html like '%Changed message%' then
+    raise exception 'later batch changed the message: %', html;
+  end if;
+  if exists (
+    select dest from public.delivered group by dest having count(*) > 1
+  ) then
+    raise exception 'someone was emailed twice';
+  end if;
+
+  -- Double click after the send is finished does not queue again.
+  sent := public.admin_manual_reminder_send(
+    'p-today', 'send-batch-01', false, false, false, false, true,
+    'Batch subject', 'Batch message', false
+  );
+  if sent ->> 'already' <> 'true' and sent ->> 'remaining' <> '0' then
+    raise exception 'finished send was not treated as already handled: %', sent;
+  end if;
+  select count(*) into n from public.delivered d2;
+  if exists (select dest from public.delivered group by dest having count(*) > 1) then
+    raise exception 'double click emailed someone twice';
+  end if;
+end
+$batch$;
+
+-- Status records later HTTP errors for that send id.
+do $status$
+declare
+  st jsonb;
+begin
+  update public.reminder_sent
+     set status = 'sent', request_id = 77
+   where kind = 'manual' and item = 'send-batch-01' and status = 'sent'
+     and target = (select target from public.reminder_sent where kind = 'manual' and item = 'send-batch-01' and status = 'sent' limit 1);
+  insert into net._http_response(id, status_code, content, error_msg, timed_out)
+  values (77, 500, 'no', null, false)
+  on conflict (id) do update set status_code = 500;
+  st := public.admin_manual_reminder_status('send-batch-01');
+  if (st ->> 'failed')::int < 1 then
+    raise exception 'status did not record the HTTP error: %', st;
+  end if;
+end
+$status$;
+
+update public.config set value = '{"testMode":true}'::jsonb where key = 'reminders';
+
 \i database/manual-presentation-reminder-rollback.sql
 
 do $rollback$
 declare
   kinds text;
 begin
-  if to_regprocedure('public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text)') is not null then
+  if to_regprocedure('public.admin_manual_reminder_send(text, text, boolean, boolean, boolean, boolean, boolean, text, text, boolean)') is not null then
     raise exception 'send function still present after rollback';
+  end if;
+  if to_regprocedure('public.admin_manual_reminder_status(text)') is not null then
+    raise exception 'status function still present after rollback';
+  end if;
+  if to_regclass('public.manual_reminder_job') is not null then
+    raise exception 'job table still present after rollback';
   end if;
   if exists (select 1 from public.reminder_sent where kind = 'manual') then
     raise exception 'manual log rows remain after rollback';

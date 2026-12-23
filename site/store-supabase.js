@@ -695,8 +695,9 @@
   });
   S.manualReminderPreview = async (a) => must(await sb.rpc('admin_manual_reminder_preview', manualReminderArgs(a)));
   S.manualReminderSend = async (a) => must(await sb.rpc('admin_manual_reminder_send', Object.assign({
-    p_send_id: a.sendId, p_subject: a.subject, p_message: a.message,
+    p_send_id: a.sendId, p_subject: a.subject, p_message: a.message, p_test_mode: !!a.testMode,
   }, manualReminderArgs(a))));
+  S.manualReminderStatus = async (sendId) => must(await sb.rpc('admin_manual_reminder_status', { p_send_id: sendId }));
 
   S.saveFile = async (filename, text) => {
     const blob = new Blob([text], { type: filename.endsWith('.csv') ? 'text/csv;charset=utf-8' : 'application/json' });
