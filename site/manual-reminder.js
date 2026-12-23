@@ -245,8 +245,9 @@
     return !edited;
   }
 
-  function staleTextNote(editedSubject, editedMessage) {
+  function staleTextNote(editedSubject, editedMessage, reason) {
     if (editedSubject || editedMessage) {
+      if (reason === 'template') return 'The text may still be from the previous template.';
       return 'The text may still name the previous presentation.';
     }
     return '';

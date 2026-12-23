@@ -130,6 +130,33 @@ async function evalExpr(ws, expression) {
 
   await evalExpr(ws, `document.querySelector('[data-act="pres-remind"]').click()`);
   await new Promise((r) => setTimeout(r, 400));
+  await evalExpr(ws, `(() => {
+    const message = document.getElementById('f-message');
+    message.value = 'Discarded preview text [Typo].';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await new Promise((r) => setTimeout(r, 100));
+  const beforeReset = await evalExpr(ws, `({
+    preview: document.getElementById('mr-preview').innerText,
+    typo: document.getElementById('mr-typo').hidden ? '' : document.getElementById('mr-typo').innerText,
+  })`);
+  assert.match(beforeReset.preview, /Discarded preview text/);
+  assert.match(beforeReset.typo, /\[Typo\]/);
+  await evalExpr(ws, `document.querySelector('[data-act="pres-remind-reset"]').click()`);
+  const afterReset = await evalExpr(ws, `({
+    message: document.getElementById('f-message').value,
+    preview: document.getElementById('mr-preview').innerText,
+    typoHidden: document.getElementById('mr-typo').hidden,
+  })`);
+  assert.doesNotMatch(afterReset.message, /Discarded preview text/);
+  assert.doesNotMatch(afterReset.preview, /Discarded preview text/);
+  assert.match(afterReset.preview, /Preview for/);
+  assert.strictEqual(afterReset.typoHidden, true, 'reset cleared the placeholder warning');
+  await evalExpr(ws, `document.querySelector('[data-act="close-modal"]').click()`);
+  await new Promise((r) => setTimeout(r, 200));
+
+  await evalExpr(ws, `document.querySelector('[data-act="pres-remind"]').click()`);
+  await new Promise((r) => setTimeout(r, 400));
   await evalExpr(ws, `document.querySelector('input[name="everyone"]').click()`);
   await new Promise((r) => setTimeout(r, 400));
 

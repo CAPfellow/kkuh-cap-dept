@@ -2050,7 +2050,7 @@
   function paintManualStaleNote() {
     const note = document.getElementById('mr-stale');
     if (!note || !UI.manualReminder) return;
-    const text = manualLib().staleTextNote(UI.manualReminder.editedSubject, UI.manualReminder.editedMessage);
+    const text = manualLib().staleTextNote(UI.manualReminder.editedSubject, UI.manualReminder.editedMessage, UI.manualReminder.staleReason);
     const show = !!(UI.manualReminder.staleText && text);
     note.hidden = !show;
     note.textContent = show ? text : '';
@@ -2061,7 +2061,9 @@
     const pres = (D.pres || []).find((p) => p.id === (form.presId && form.presId.value));
     fillManualDefaults(pres);
     UI.manualReminder.staleText = false;
+    UI.manualReminder.staleReason = '';
     paintManualStaleNote();
+    paintManualCopyPreview(UI.manualReminder.lastPreview);
   }
   function markManualReminderEdited(el) {
     if (!UI.manualReminder || !el) return;
@@ -2075,13 +2077,16 @@
     const presId = form.presId ? form.presId.value : '';
     const pres = (D.pres || []).find((p) => p.id === presId) || null;
     const templateId = form.templateId ? form.templateId.value : (UI.manualReminder.templateId || '');
-    if (UI.manualReminder.presId !== presId || (templateId && UI.manualReminder.templateId !== templateId)) {
+    const presChanged = UI.manualReminder.presId !== presId;
+    const templateChanged = !!(templateId && UI.manualReminder.templateId !== templateId);
+    if (presChanged || templateChanged) {
       UI.manualReminder.presId = presId;
       if (templateId) UI.manualReminder.templateId = templateId;
       const kept = !!(UI.manualReminder.editedSubject || UI.manualReminder.editedMessage);
       if (lib.fieldNeedsRefresh(UI.manualReminder.editedSubject)) refreshManualField(pres, 'subject');
       if (lib.fieldNeedsRefresh(UI.manualReminder.editedMessage)) refreshManualField(pres, 'message');
       UI.manualReminder.staleText = kept;
+      UI.manualReminder.staleReason = kept ? (presChanged ? 'presentation' : 'template') : '';
     }
     paintManualStaleNote();
     const supervisor = lib.supervisorState(pres, D.members || [], presToday(), manualRosterIds(), monthsList().length > 0);
@@ -2256,6 +2261,7 @@
       previewLoading: true,
       testMode: null,
       staleText: false,
+      staleReason: '',
     };
     const name = mname(chosen.memberId);
     const book = manualTemplateBook();

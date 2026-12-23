@@ -6166,9 +6166,23 @@ begin
     if v_legacy then
       v_filled_subject := job.subject;
       v_html := job.body_html;
-    elsif v_html is null then
-      v_filled_subject := job.subject;
-      v_html := job.body_html;
+    elsif v_filled_subject is null then
+      select value into person
+        from jsonb_array_elements(job.people)
+       limit 1;
+      v_filled_subject := public.reminder_filled_subject(
+        job.subject,
+        coalesce(person ->> 'name', ''),
+        coalesce(person ->> 'role', ''),
+        job.fill_presenter, job.fill_date, job.fill_time
+      );
+      v_filled_message := public.reminder_fill_placeholders(
+        job.message,
+        coalesce(person ->> 'name', ''),
+        coalesce(person ->> 'role', ''),
+        job.fill_presenter, job.fill_date, job.fill_time
+      );
+      v_html := public.reminder_message_html(v_filled_message);
     end if;
 
     v_admin := public.reminder_admin_email();

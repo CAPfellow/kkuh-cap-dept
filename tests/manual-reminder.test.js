@@ -117,7 +117,8 @@ assert.strictEqual(lib.fieldNeedsRefresh(false), true, 'an untouched field refre
 assert.strictEqual(lib.fieldNeedsRefresh(true), false, 'an edited field is kept');
 assert.strictEqual(lib.staleTextNote(true, false), 'The text may still name the previous presentation.');
 assert.strictEqual(lib.staleTextNote(false, true), 'The text may still name the previous presentation.');
-assert.strictEqual(lib.staleTextNote(false, false), '');
+assert.strictEqual(lib.staleTextNote(true, false, 'template'), 'The text may still be from the previous template.');
+assert.strictEqual(lib.staleTextNote(false, false, 'template'), '');
 assert.strictEqual(lib.previewIsCurrent(2, 2), true);
 assert.strictEqual(lib.previewIsCurrent(1, 2), false, 'an older preview is ignored');
 assert.strictEqual(lib.progressLabel(10, 28), 'Sending 10 of 28');

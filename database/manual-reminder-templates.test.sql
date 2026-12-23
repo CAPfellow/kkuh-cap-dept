@@ -667,6 +667,29 @@ begin
 end
 $testmode$;
 
+-- test mode with only a presenter who has no email still records a subject
+delete from public.delivered;
+select public.admin_manual_reminder_send(
+  'p-nomail', 'send-test-skip1', true, false, false, false, false,
+  'Reminder: Dr. [Presenter] is presenting on [Date]',
+  E'Dear Dr. [Name],\n\nYou are receiving this reminder as [Role].',
+  true
+);
+do $skipcopy$
+declare
+  subj text;
+  body text;
+begin
+  select subject, body_html into subj, body from public.delivered;
+  if subj is null or subj not like '[TEST] %' then
+    raise exception 'skipped test copy subject was %', subj;
+  end if;
+  if body is null or body like '%[Name]%' or body like '%[Role]%' or body like '%[Presenter]%' then
+    raise exception 'skipped test copy was not filled: %', body;
+  end if;
+end
+$skipcopy$;
+
 -- non-admin cannot preview or send
 select set_config('test.role', 'resident', false);
 do $deny$
