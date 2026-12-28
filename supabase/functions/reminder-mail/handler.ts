@@ -72,7 +72,18 @@ export function handleReminderMail(deps: ReminderMailDeps) {
     }
 
     try {
-      await deps.send({ user, pass, fromName, to, subject, html });
+      const mail: OutboundMail = { user, pass, fromName, to, subject, html };
+      if (record.attachments !== undefined) {
+        const files = record.attachments;
+        const file = Array.isArray(files) && files.length === 1 && files[0];
+        if (!file || file.filename !== "clinic-schedule.pdf" ||
+            typeof file.content !== "string" || file.content.length > 10_000_000 ||
+            !/^JVBERi0[A-Za-z0-9+/]*={0,2}$/.test(file.content)) {
+          return json({ error: "invalid schedule attachment" }, 400);
+        }
+        mail.attachments = [{ filename: file.filename, content: file.content, encoding: "base64" }];
+      }
+      await deps.send(mail);
     } catch (err) {
       const safe = redact(err instanceof Error ? err.message : String(err), [pass, rawPass ?? ""]);
       log(`reminder-mail failed: ${safe}`);
@@ -114,7 +125,7 @@ function oneLine(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
+export function timingSafeEqual(a: string, b: string): boolean {
   const left = new TextEncoder().encode(a);
   const right = new TextEncoder().encode(b);
   if (left.length !== right.length) return false;

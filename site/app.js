@@ -1470,6 +1470,31 @@
   }
 
   const clIsNew = (r) => (r.origin || 'new') !== 'endorsed';
+  const clBrief = (r) => {
+    const rows = [['Referral', r.referral], ['Working diagnosis', r.dx], ['Medications', r.meds], ['Plan', r.plan]].filter(([, v]) => v);
+    if (!rows.length) return '';
+    return `<dl class="cl-brief">${rows.map(([l, v]) => `<dt>${esc(l)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+  };
+  // One CL case in the month list. No patient identifiers are collected.
+  function clItem(r) {
+    const line = [r.age ? `${esc(r.age)} y` : '', r.ward ? esc(r.ward) : ''].filter(Boolean).join(' · ');
+    const follow = r.follow === 'off' ? '<span class="pill rejected">Signed off</span>' : '<span class="pill approved">Still with us</span>';
+    const origin = clIsNew(r) ? '<span class="pill neutral">New</span>' : '<span class="pill outline">Endorsed</span>';
+    const round = `<span class="pill outline">${esc(clRoundLabel(r))}</span>`;
+    const edit = canAddClCase() ? btn('rec', 'Edit', `data-id="${esc(r.id)}"`, 'sm') : '';
+    const seen = r.memberId ? mname(r.memberId) : '—';
+    return `<div class="item cl-item ${r.follow === 'off' ? 'follow-off' : 'follow-on'}"><div class="main"><div class="cl-line"><b>${line || 'CL case'}</b>${edit}</div><div class="row cl-tags">${follow} ${origin} ${round}</div>${clBrief(r)}<div class="small muted">Seen by ${esc(seen)}</div></div></div>`;
+  }
+  // The month's approved CL cases, newest round date first.
+  function clCaseList(m) {
+    const done = recs('cl').filter((r) => monthOf(r.date) === m);
+    const dates = [...new Set(done.map((r) => r.date))].sort().reverse();
+    if (!dates.length) return emptyBox('No CL cases this month', canAddClCase() ? 'Choose “Add a CL case” after the round.' : 'Nothing has been added for this month yet.');
+    return `<div class="cl-cases">${dates.map((d) => {
+      const items = done.filter((r) => r.date === d).map(clItem);
+      return `<section class="panel"><h2>${esc(fmtLong(d))} <span class="pill neutral">${items.length} case${items.length === 1 ? '' : 's'}</span></h2><div class="list">${items.join('')}</div></section>`;
+    }).join('')}</div>`;
+  }
   function clRound(r) {
     return r && (r.round === 'admission' || r.round === 'consultation') ? r.round : '';
   }
@@ -1481,8 +1506,8 @@
     const cover = ((cfg().clcover || {})[m]) || {};
     const cons = cover.consultantId ? mname(cover.consultantId) : 'not chosen yet';
     const psy = cover.psychologistId ? mname(cover.psychologistId) : 'not chosen yet';
-    const edit = isAdmin() ? btn('cl-cover', 'Choose', '', 'sm') : '';
-    const numbers = isAdmin() && counts && !counts.failed && counts.admission != null ? btn('cl-counts-edit', 'Edit numbers', '', 'sm ghost') : '';
+    const edit = clFullAccess() ? btn('cl-cover', 'Choose', '', 'sm') : '';
+    const numbers = clFullAccess() && counts && !counts.failed && counts.admission != null ? btn('cl-counts-edit', 'Edit numbers', '', 'sm ghost') : '';
     const endorsed = endN ? ` ${endN} endorsed from last month ${endN === 1 ? 'is' : 'are'} listed below and not included in these numbers.` : '';
     const box = (label, n) => `<div class="stat"><div class="label">${esc(label)}</div><div class="num">${esc(n)}</div></div>`;
     const note = (text) => `<p class="small muted" style="margin:6px 0 0">${text}</p>`;
@@ -1498,9 +1523,17 @@
     const editRow = numbers ? `<div class="row">${numbers}</div>` : '';
     return `<section class="panel"><h2>This month</h2>${editRow}<div class="cl-month"><div>${split}</div>${who}</div></section>`;
   }
-  // Non-admin accounts see the aggregate month totals. Case rows stay with the admin.
+  // The admin and the clinic coordinator get the whole Monthly CL Counts page:
+  // the case list for the month, Add a CL case, Edit on a case, Choose and
+  // Edit numbers. The database opens CL case rows to the clinic coordinator
+  // only while that page is open on the account.
+  function clFullAccess() {
+    return isAdmin() || (ME.role === 'cliniccoord' && canSee('clcounts'));
+  }
+  // Everyone else, including the resident coordinator, sees the aggregate
+  // month totals. Case rows stay closed to them.
   function clSummaryOnly() {
-    return !isAdmin();
+    return !clFullAccess();
   }
   // Shown number = approved new cases + the admin's adjustment for that month.
   function clMonthCounts(m) {
@@ -1524,11 +1557,13 @@
     const shown = PA() ? PA().clShown(raw, adjust) : raw;
     return { counts: shown, endN, error: '' };
   }
-  // Only the admin can insert a CL case row. Residents and coordinators cannot.
+  // The admin and the clinic coordinator add, edit and delete CL case rows.
+  // Residents, the resident coordinator and every other role cannot.
   function canAddClCase() {
-    return isAdmin();
+    return clFullAccess();
   }
   function openClCover() {
+    if (!clFullAccess()) return;
     const cur = ((cfg().clcover || {})[UI.month]) || {};
     const cons = sortMembers((D.members || []).filter((x) => x.grp === 'consultant').map((x) => x.id)).map((id) => [id, MI[id].name]);
     let psychIds = (D.members || []).filter((x) => x.grp === 'allied' && /psycholog/i.test(`${x.level} ${x.specialty}`)).map((x) => x.id);
@@ -1558,7 +1593,7 @@
     await S.saveCfg({ clCountAdjust: all });
   }
   function openClCounts() {
-    if (!isAdmin() || !PA()) return;
+    if (!clFullAccess() || !PA()) return;
     const pack = clMonthCounts(UI.month);
     const c = pack.counts || {};
     if (c.failed || c.admission == null) return;
@@ -1585,8 +1620,13 @@
     let html = head('Monthly CL Counts', '', tools) + relatedBar('clcounts');
     const pack = clMonthCounts(m);
     if (pack.error) html += `<div class="note bad">${esc(pack.error)}</div>`;
-    // This page has no case list, so it does not mention endorsed rows "listed below".
-    html += clMonthPanel(m, pack.counts, 0);
+    if (clSummaryOnly()) {
+      // The totals view has no case list, so it does not mention endorsed rows "listed below".
+      html += clMonthPanel(m, pack.counts, 0);
+      return html;
+    }
+    html += clMonthPanel(m, pack.counts, pack.endN);
+    html += clCaseList(m);
     return html;
   }
 
@@ -2584,7 +2624,8 @@
       'Cannot open records, leave, or the consult-call roster.',
     ];
     if (role === 'cliniccoord') return [
-      'Sees the clinic week, the consult call, and the monthly count of new CL consultations. Case notes stay closed.',
+      'Sees the clinic week and the consult call.',
+      'Has the whole Monthly CL Counts page, and can add, edit and delete cases, choose cover and adjust the numbers.',
     ];
     if (role === 'chief') return [
       'Sees the clinic week and the Monday activities.',
@@ -2666,7 +2707,7 @@
     const opts = sortMembers((D.members || []).map((m) => m.id));
     let html = head('Accounts', 'Everyone who created an account. New accounts wait as “Waiting” until you give them a role.', btn('access-toggle', UI.access ? 'Hide access' : 'Check access', '', 'primary'));
     if (UI.access) html += accessPanel();
-    html += `<section class="panel"><h2>Roles</h2><div class="stack small"><div><b>Admin</b> — approves updates and edits schedules, rosters and the department list.</div><div><b>Resident</b> — psychiatry R3/R4. Logs their own cases, consultations, clinic new patients and leave. Each one waits for your approval.</div><div><b>Fellow</b> — reads the department pages. Give them their department name so fellow tracking can name them.</div><div><b>Consultant</b> — reads the department pages.</div><div><b>Rotating resident</b> and <b>Rotating fellow</b> — the clinic schedule and the Monday activities. Records and leave stay closed.</div><div><b>Clinic coordinator</b> — the clinic schedule, who is receiving the consultation calls, and the monthly CL counts.</div><div><b>Resident coordinator</b> — the clinic schedule, the Monday activities, the consultation-call weeks, and each resident’s leave days.</div><div><b>Chief resident</b> — the clinic schedule and the Monday activities.</div><div><b>Viewer</b> — anyone else who only needs to look.</div><div><b>Waiting</b> — a new account with no access yet.</div></div></section>`;
+    html += `<section class="panel"><h2>Roles</h2><div class="stack small"><div><b>Admin</b> — approves updates and edits schedules, rosters and the department list.</div><div><b>Resident</b> — psychiatry R3/R4. Logs their own cases, consultations, clinic new patients and leave. Each one waits for your approval.</div><div><b>Fellow</b> — reads the department pages. Give them their department name so fellow tracking can name them.</div><div><b>Consultant</b> — reads the department pages.</div><div><b>Rotating resident</b> and <b>Rotating fellow</b> — the clinic schedule and the Monday activities. Records and leave stay closed.</div><div><b>Clinic coordinator</b> — the clinic schedule, who is receiving the consultation calls, and full access to monthly CL cases, counts and cover.</div><div><b>Resident coordinator</b> — the clinic schedule, the Monday activities, the consultation-call weeks, and each resident’s leave days.</div><div><b>Chief resident</b> — the clinic schedule and the Monday activities.</div><div><b>Viewer</b> — anyone else who only needs to look.</div><div><b>Waiting</b> — a new account with no access yet.</div></div></section>`;
     html += accts.length ? `<div class="tw"><table class="t"><thead><tr><th>Email</th><th>Asked to be</th><th>Role</th><th>Department name</th><th></th></tr></thead><tbody>${accts.map((a) => {
       const shownRole = KEPT_ROLES.indexOf(a.role) >= 0 ? a.role : 'pending';
       const nameCell = `<select class="inp" id="mem-${esc(a.user_id)}" aria-label="Department name"><option value="">—</option>${opts.map((id) => `<option value="${esc(id)}" ${(a.member_id || a.requested_member) === id ? 'selected' : ''}>${esc(MI[id].name)}</option>`).join('')}</select>`;
@@ -2886,8 +2927,10 @@
   }
 
   const residentOpts = () => residentsAll().map((id) => [id, `${MI[id].name} (${MI[id].level || ''})`]);
+  // The admin saves straight away. So does the clinic coordinator for a CL case.
+  const savesDirect = (type) => isAdmin() || (type === 'cl' && canAddClCase());
   async function saveEntry(type, payload, existingId) {
-    if (isAdmin()) {
+    if (savesDirect(type)) {
       await S.saveRecord(Object.assign({ id: existingId || uuid(), type }, payload));
       return existingId ? 'Saved' : 'Added';
     }
@@ -2895,24 +2938,24 @@
     return `Sent to ${adminName()} for approval`;
   }
   function memberField(type, rec, defId) {
-    if (!isAdmin()) return '';
+    if (!savesDirect(type)) return '';
     return F.select('memberId', 'Resident', residentOpts(), rec ? rec.memberId : (defId || ''), { req: true, blank: 'Choose…' });
   }
-  function delButton(rec) { return rec && isAdmin() ? `<button type="button" class="btn danger" data-act="rec-del" data-id="${esc(rec.id)}">Delete</button>` : ''; }
+  function delButton(rec) { return rec && savesDirect(rec.type) ? `<button type="button" class="btn danger" data-act="rec-del" data-id="${esc(rec.id)}">Delete</button>` : ''; }
 
   function okPhone(p) { return !p || /^[0-9+() ./-]{7,24}$/.test(p); }
   function openEntryForm(type, rec, ctx = {}) {
-    if (!canSubmit()) { toast('Your account cannot submit yet.', true); return; }
+    if (!canSubmit() && !(type === 'cl' && canAddClCase())) { toast('Your account cannot submit yet.', true); return; }
     const today = todayISO();
     const editing = !!rec;
-    const sendLabel = isAdmin() ? 'Save' : 'Send for approval';
-    const intro = isAdmin() ? '' : `This waits for ${adminName()}'s approval.`;
+    const sendLabel = savesDirect(type) ? 'Save' : 'Send for approval';
+    const intro = savesDirect(type) ? '' : `This waits for ${adminName()}'s approval.`;
     if (type === 'pick') {
       const types = ['case', 'cl', 'consult', 'clinicnew', 'leave'].filter((t) => t === 'cl' ? canAddClCase() : canSee(TYPES[t].page));
       openModal('Log something', types.length ? `<div class="row">${types.map((t) => btn('add', esc(TYPES[t].label), `data-type="${t}"`)).join('')}</div>` : '<p class="muted">Nothing on your account can be logged from here.</p>', {});
       return;
     }
-    if (type === 'cl' && !canAddClCase()) { toast('Only the admin can add a CL case.', true); return; }
+    if (type === 'cl' && !canAddClCase()) { toast('Only the admin or the clinic coordinator can add a CL case.', true); return; }
     if (TYPES[type] && !isAdmin() && !canSee(TYPES[type].page)) { toast('That page is closed on your account.', true); return; }
     if (type === 'case') {
       const dates = rec ? caseDates(rec) : [today];
@@ -3858,7 +3901,7 @@
       const input = div.querySelector('input');
       if (input) input.focus();
     },
-    rec: (el) => { const r = findRec(el.dataset.id); if (r && isAdmin()) openEntryForm(r.type, r); },
+    rec: (el) => { const r = findRec(el.dataset.id); if (r && savesDirect(r.type)) openEntryForm(r.type, r); },
     'rec-del': (el) => { const r = findRec(el.dataset.id); if (r) confirmBox('Delete this entry?', 'It will no longer count in the totals.', 'Delete', () => S.deleteRecord(r.id)); },
     'clinic-day': (el) => {
       if (!isAdmin()) return;
@@ -3972,7 +4015,7 @@
     'cl-cover': () => openClCover(),
     'cl-counts-edit': () => openClCounts(),
     'cl-counts-reset': () => {
-      if (!isAdmin()) return;
+      if (!clFullAccess()) return;
       run(async () => {
         await saveClAdjust(UI.month, 0, 0);
         closeModal();

@@ -14,6 +14,7 @@ export type OutboundMail = {
   to: string;
   subject: string;
   html: string;
+  attachments?: { filename: string; content: string; encoding: "base64" }[];
 };
 
 export type GmailTransportOptions = {

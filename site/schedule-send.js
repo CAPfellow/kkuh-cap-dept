@@ -52,7 +52,7 @@
         <label>To<input type="date" name="to" value="${esc(h.addDays(t, 13))}" required></label></div>
       <p><button type="button" class="btn" data-act="schedsend" data-op="preview">Preview</button></p>
       <div id="schedsend-preview" class="small"></div>
-      <p class="small muted">While reminder test mode is on, emails go only to the admin, marked [TEST], and name the intended person. Every send is logged.</p>`;
+      <p class="small muted">Email includes the full department schedule as a PDF for these dates, even when the message covers only their own clinics. If PDF creation fails, the email goes out without it. While reminder test mode is on, emails go only to the admin, marked [TEST], and name the intended person. Every send is logged.</p>`;
     h.openModal('Send clinic schedule', body, {
       wide: true,
       submitLabel: 'Send',
@@ -61,7 +61,7 @@
         const r = await h.S.scheduleSend(a);
         if (r && r.error) throw new Error('Not sent: ' + r.error);
         if (r.channel === 'inbox') return `Sent to ${r.sentTo} on the website`;
-        return (r.test ? `Test mode: queued for ${r.sentTo} instead of ${r.intended}` : `Email queued for ${r.sentTo}`) + '. Delivery shows in the email log.';
+        return (r.test ? `Test mode: queued for ${r.sentTo} instead of ${r.intended}` : `Email queued for ${r.sentTo}`) + '. Preparing the schedule PDF. Delivery shows in the email log.';
       },
     });
   }
