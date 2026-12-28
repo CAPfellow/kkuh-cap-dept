@@ -11,6 +11,7 @@ type SentMessage = {
   to: string;
   subject: string;
   html: string;
+  attachments?: OutboundMail["attachments"];
 };
 
 type Transport = {
@@ -34,6 +35,7 @@ export async function sendViaGmail(
       to: message.to,
       subject: message.subject,
       html: message.html,
+      ...(message.attachments && { attachments: message.attachments }),
     });
   } finally {
     transporter.close();

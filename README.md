@@ -27,6 +27,14 @@ Allied health stays as a department-list and roster group. Clinic Schedule and S
 
 Reminder emails stay, including Gmail SMTP, the `reminder-mail` edge function, and the Sunday 6 AM consultant weekly schedule email. The allied-health weekly summary is not scheduled on this site. An admin can also send a presentation reminder by hand from Monday activities.
 
+## Clinic email attachments and CL access
+
+For an existing department database, apply `database/2026-12-28-clinic-coordinator-cl-access.sql` for Monthly CL Counts. Deploy both `schedule-pdf` (including the bundled font) and `reminder-mail` before applying `database/2026-12-28-clinic-schedule-email.sql` after the older mail migrations. Use the existing service credentials. Both functions check the service key.
+
+The attachment worker `cap-clinic-pdf-mail` runs every ten seconds with pg_cron and pg_net. It only processes requested sends. The Sunday and presentation job schedules stay unchanged. Every clinic email, including an own-clinics message, includes the **whole department** clinic grid for the selected dates. Rendering failures are logged and delivery proceeds without a PDF. Before rollback, allow the outbox to drain.
+
+Generate a placeholder sample from the repository root with `deno run --allow-read --allow-write supabase/functions/schedule-pdf/sample.ts /path/to/sample.pdf`. Preview it with `pdftoppm -singlefile -png /path/to/sample.pdf /path/to/sample`.
+
 ## Removed from this site
 
 Pages: cl, reports, excuse, files, cosign, panel, nurse, refill, slots, inref, intake, waits, queries, places, slack, study, osce, results, soe-self-training, mcq, book-red, book-dsm, book-dulcan, qbank, mail, mylog, mytask, resources, trainees, rconfirm.
@@ -53,7 +61,7 @@ Do not drop those columns before the new site is live, and do not deploy the new
 
 Copy these. Do **not** copy `auth.users` or `profiles` (people register again).
 
-**Also copy `records` of type `cl`, and copy `config.clCountAdjust`.** The admin **Add a CL case** button writes a `records` row with `type` `cl`. Everyone else sees the month totals from the aggregate count. The page also reads hand adjustments from `config.clCountAdjust`. Both belong in the Day 5 copy. Without the `cl` rows the page can only show those adjustments and zeros for everything else.
+**Also copy `records` of type `cl`, and copy `config.clCountAdjust`.** The admin and clinic coordinator can add and edit approved CL cases, choose cover and adjust the totals. Other roles with the page see aggregate counts only. The page also reads hand adjustments from `config.clCountAdjust`. Both belong in the Day 5 copy. Without the `cl` rows the page can only show those adjustments and zeros for everything else.
 
 **Also copy the config key `groupTherapy`.** Clinic Schedule stores every group therapy hold in that one value. There is no group therapy table to copy.
 
