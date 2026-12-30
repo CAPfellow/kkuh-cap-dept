@@ -14,7 +14,8 @@
   const STATUS = [['planned', 'Planned'], ['done', 'Done'], ['cancelled', 'Cancelled']];
   const STATUS_PILL = { planned: 'pending', done: 'approved', cancelled: 'rejected' };
   const INDEX_TEXT = {
-    resident_service_visits_slot_uidx: (half) => `Another resident is already excused that ${half}.`,
+    resident_service_visits_slot_clinic_uidx: (half) => `Another resident is already excused from that clinic that ${half}.`,
+    resident_service_visits_slot_uidx: (half) => `Another resident is already excused from that clinic that ${half}.`,
     resident_service_visits_provider_slot_uidx: (half) => `That provider already has a resident that ${half}.`,
     resident_service_visits_member_service_uidx: () => 'This resident already has a visit for this service. Cancel or delete that one first.',
   };
@@ -92,7 +93,9 @@
     if (!live(v)) return '';
     const name = (ctx && ctx.name) || ((id) => id);
     const others = (visits || []).filter((x) => live(x) && x.id !== v.id);
-    if (others.some((x) => x.date === v.date && x.half === v.half)) return INDEX_TEXT.resident_service_visits_slot_uidx(halfWord(v.half));
+    if (v.clinic && others.some((x) => x.date === v.date && x.half === v.half && x.clinic === v.clinic)) {
+      return INDEX_TEXT.resident_service_visits_slot_clinic_uidx(halfWord(v.half));
+    }
     if (v.providerId && others.some((x) => x.providerId === v.providerId && x.date === v.date && x.half === v.half)) {
       return `${name(v.providerId)} already has a resident that ${halfWord(v.half)}.`;
     }
@@ -340,7 +343,7 @@
       const av = avoidOn(d);
       return `<div class="dayh">${h.esc(DAY_NAMES[parse(d).getUTCDay()])}<small>${d.slice(8, 10)}/${d.slice(5, 7)}</small>${hol ? `<span class="holi">${h.esc(hol.label)}</span>` : ''}${av ? `<span class="holi">${h.esc(av.label)}</span>` : ''}</div>${['AM', 'PM'].map((half) => {
         const list = (sv.visits || []).filter((v) => v.date === d && v.half === half).sort((a, z) => Number(live(z)) - Number(live(a)));
-        const add = h.isAdmin() && !list.some(live) ? h.btn('svc', '+ Add', `data-do="add" data-date="${d}" data-half="${half}"${st.resident ? ` data-member="${h.esc(st.resident)}"` : ''}`, 'sm ghost') : '';
+        const add = h.isAdmin() ? h.btn('svc', '+ Add', `data-do="add" data-date="${d}" data-half="${half}"${st.resident ? ` data-member="${h.esc(st.resident)}"` : ''}`, 'sm ghost') : '';
         return `<div class="slot" data-half="${HALF[half]}">${list.map((v) => visitBox(h, sv, v, ctx)).join('')}${add}</div>`;
       }).join('')}`;
     }).join('')}</div>`;

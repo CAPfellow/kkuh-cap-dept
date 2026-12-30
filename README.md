@@ -27,6 +27,10 @@ Allied health stays as a department-list and roster group. Clinic Schedule and S
 
 Reminder emails stay, including Gmail SMTP, the `reminder-mail` edge function, and the Sunday 6 AM consultant weekly schedule email. The allied-health weekly summary is not scheduled on this site. An admin can also send a presentation reminder by hand from Monday activities.
 
+## Service visit slots per clinic
+
+For an existing department database, apply `database/2026-12-30-service-visits-slot-per-clinic.sql`. That drops `resident_service_visits_slot_uidx` and creates `resident_service_visits_slot_clinic_uidx` on `(visit_date, half, excused_clinic)` where `status <> 'cancelled'`. Two residents may share a date and half when they are excused from different clinics. One provider still cannot take two visits in the same date and half. Rollback: `database/2026-12-30-service-visits-slot-per-clinic-rollback.sql`. The rollback fails if two live visits already share a date and half.
+
 ## Service visit marks on the clinic schedule
 
 For an existing department database, apply `database/2026-12-30-service-visit-clinic-highlight.sql`. That adds `public.service_visit_clinic_marks(date, date)`, which lets anyone who can read the clinic schedule tables see that a resident is away on a service visit. The function uses the same read checks as `periods`, `clinic_edits`, and the schedule config keys (`clinics`, `fixed`, `groupTherapy`, `rosters`). It does not open the Service visit page or the visit notes. Rollback: `database/2026-12-30-service-visit-clinic-highlight-rollback.sql`.
