@@ -27,6 +27,10 @@ Allied health stays as a department-list and roster group. Clinic Schedule and S
 
 Reminder emails stay, including Gmail SMTP, the `reminder-mail` edge function, and the Sunday 6 AM consultant weekly schedule email. The allied-health weekly summary is not scheduled on this site. An admin can also send a presentation reminder by hand from Monday activities.
 
+## Service visit marks on the clinic schedule
+
+For an existing department database, apply `database/2026-12-30-service-visit-clinic-highlight.sql`. That adds `public.service_visit_clinic_marks(date, date)`, which lets anyone who can read the clinic schedule see that a resident is away on a service visit. It does not open the Service visit page or the visit notes. Rollback: `database/2026-12-30-service-visit-clinic-highlight-rollback.sql`.
+
 ## Clinic email attachments and CL access
 
 For an existing department database, apply `database/2026-12-28-clinic-coordinator-cl-access.sql` for Monthly CL Counts. Deploy both `schedule-pdf` (including the bundled font) and `reminder-mail` before applying `database/2026-12-28-clinic-schedule-email.sql` after the older mail migrations. Use the existing service credentials. Both functions check the service key.

@@ -213,7 +213,7 @@
     const digits = String(p).replace(/\D/g, '');
     return `<span class="phone"><span class="mono">${esc(p)}</span><button type="button" class="icon-btn" data-act="copy" data-text="${esc(p)}">Copy</button><a class="small" href="tel:+${digits}">Call</a><a class="small" href="https://wa.me/${digits}" target="_blank" rel="noopener">WhatsApp</a></span>`;
   }
-  const legendHTML = () => `<div class="legend"><span><i class="dot g-f"></i>CAP fellow</span><span><i class="dot g-r3"></i>R3</span><span><i class="dot g-r4"></i>R4</span><span><i class="dot g-rf"></i>Rotator fellow</span><span><i class="dot g-rr"></i>Rotator resident</span><span class="sup-key"><span class="star">★</span>Supervisee of this consultant</span><span class="leave-key"><span class="leave-tag">On leave</span>Approved leave that day</span><span class="hold-key"><span class="hold-sample" aria-hidden="true">Aa</span>On hold for group therapy</span></div>`;
+  const legendHTML = () => `<div class="legend"><span><i class="dot g-f"></i>CAP fellow</span><span><i class="dot g-r3"></i>R3</span><span><i class="dot g-r4"></i>R4</span><span><i class="dot g-rf"></i>Rotator fellow</span><span><i class="dot g-rr"></i>Rotator resident</span><span class="sup-key"><span class="star">★</span>Supervisee of this consultant</span><span class="leave-key"><span class="leave-tag">On leave</span>Approved leave that day</span><span class="svc-key"><span class="leave-tag svc-tag">Service visit</span>Service visit (resident away)</span><span class="hold-key"><span class="hold-sample" aria-hidden="true">Aa</span>On hold for group therapy</span></div>`;
 
   // ================================================================ months & rosters
   const monthsList = () => Object.keys(cfg().rosters || {}).sort();
@@ -832,6 +832,7 @@
     const tracked = clinicsList().filter((c) => c.trackNew);
     if (!UI.clinic || !tracked.find((c) => c.key === UI.clinic)) UI.clinic = tracked[0] ? tracked[0].key : null;
     if (!UI.week) UI.week = defaultWeek();
+    ensureVisibleSvcMarks();
     if (['approvals', 'accounts', 'settings'].includes(UI.page) && !isAdmin()) UI.page = 'home';
     const asked = UI.page;
     const accessWait = !ME.ready;
@@ -1014,6 +1015,24 @@
     return `<div class="note bad" role="alert">${esc(message)} ${btn('reload', 'Try again', '', 'sm ghost')}</div>`;
   }
   const awayOn = (id, d) => !!(window.ScheduleLeave && ScheduleLeave.onDate(D.approvedLeave, id, d));
+  function svcMarksList() {
+    if (Array.isArray(D.svcMarks) && D.svcMarks.length) return D.svcMarks;
+    return ((D.svc && D.svc.visits) || []).filter((v) => v.status !== 'cancelled').map((v) => ({
+      date: v.date, half: v.half, memberId: v.memberId, clinic: v.clinic, serviceId: v.serviceId,
+    }));
+  }
+  function onServiceVisit(id, d, half, clinicKey) {
+    return svcMarksList().some((v) => v.memberId === id && v.date === d && v.half === half && v.clinic === clinicKey);
+  }
+  function ensureVisibleSvcMarks() {
+    if (!S || typeof S.ensureSvcMarks !== 'function' || !canSee('schedule')) return;
+    const wk = UI.week || defaultWeek();
+    const homeDay = nextWorkday(todayISO());
+    const from = wk < sundayOf(homeDay) ? wk : sundayOf(homeDay);
+    const weekEnd = addDays(wk, 4);
+    const to = weekEnd > homeDay ? weekEnd : homeDay;
+    S.ensureSvcMarks(from, to);
+  }
   const nextWorkday = (t) => { let d = t; for (let i = 0; i < 7 && !isWork(d); i++) d = addDays(d, 1); return d; };
   // One clinic day in numbers: how many clinics run, how many are closed, and the headcounts.
   function clinicDayStats(d) {
@@ -1163,11 +1182,13 @@
       const m = MI[id];
       const sup = m.supervisorId && m.supervisorId === c.consultant;
       const away = window.ScheduleLeave && ScheduleLeave.onDate(D.approvedLeave, id, d);
+      const visit = onServiceVisit(id, d, c.half, c.key);
       const hold = window.GroupTherapy && GroupTherapy.onDate(holds, id, c.key, d);
       const star = sup ? '<span class="star" aria-hidden="true">★</span><span class="sr"> (supervisee of this consultant)</span>' : '';
       const tag = away ? '<span class="leave-tag">On leave</span>' : '';
+      const visitTag = visit ? '<span class="leave-tag svc-tag">Service visit</span>' : '';
       const holdSr = hold ? '<span class="sr"> (on hold for group therapy)</span>' : '';
-      return `<li class="${sup ? 'sup' : ''}${away ? ' on-leave' : ''}${hold ? ' on-hold' : ''}"><span class="dot ${gcls(m)}" aria-hidden="true"></span><span class="pname">${sup ? '<b>' : ''}${esc(m.name)}${sup ? '</b>' : ''}</span>${star}${tag}${holdSr}<small class="lvl">${esc(m.level || '')}</small></li>`;
+      return `<li class="${sup ? 'sup' : ''}${away ? ' on-leave' : ''}${visit ? ' on-svc' : ''}${hold ? ' on-hold' : ''}"><span class="dot ${gcls(m)}" aria-hidden="true"></span><span class="pname">${sup ? '<b>' : ''}${esc(m.name)}${sup ? '</b>' : ''}</span>${star}${tag}${visitTag}${holdSr}<small class="lvl">${esc(m.level || '')}</small></li>`;
     }).join('');
     const type = c.label ? `<span class="ctype">${esc(c.label)}</span>` : '';
     if (compact) {
@@ -1216,7 +1237,7 @@
       html += emptyBox('No clinic schedule yet', isAdmin() ? 'Choose Edit schedule, then add a weekly pattern.' : 'The admin has not added the clinic schedule yet.');
     } else {
       html += legendHTML();
-      html += '<p class="print-key">Levels: F1 fellow · R3/R4 residents · R5 rotator · ★ supervisee of this consultant · boxed “ON LEAVE” = approved leave that day · ringed name = on hold for group therapy</p>';
+      html += '<p class="print-key">Levels: F1 fellow · R3/R4 residents · R5 rotator · ★ supervisee of this consultant · boxed “ON LEAVE” = approved leave that day · boxed “SERVICE VISIT” = resident away on a service visit · ringed name = on hold for group therapy</p>';
       html += `<div class="sched"><div class="colh"></div><div class="colh">Morning</div><div class="colh">Afternoon</div>${days.map((d) => {
         const h = holidayOn(d);
         const dateLabel = window.ScheduleLeave && ScheduleLeave.dayText ? ScheduleLeave.dayText(d) : `${d.slice(8, 10)}/${d.slice(5, 7)}`;
