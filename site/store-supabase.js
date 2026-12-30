@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.APP_CONFIG || {};
-  const empty = () => ({ members: [], cfg: {}, periods: [], clinicEdits: [], oncall: [], pres: [], rec: [], subs: [], accounts: [], names: [], keptNames: {}, assignedTasks: [], assignedError: '', fellowLeave: [], fellowConsult: [], fellowReport: [], fellowNames: [], fellowError: '', approvedLeave: [], reminderLog: [], reminderLogError: '', clCounts: {}, clRoundCounts: {}, clRoundError: '', svc: { services: [], providers: [], sessions: [], visits: [], error: '' } });
+  const empty = () => ({ members: [], cfg: {}, periods: [], clinicEdits: [], oncall: [], pres: [], rec: [], subs: [], accounts: [], names: [], keptNames: {}, assignedTasks: [], assignedError: '', fellowLeave: [], fellowConsult: [], fellowReport: [], fellowNames: [], fellowError: '', approvedLeave: [], svcMarks: [], reminderLog: [], reminderLogError: '', clCounts: {}, clRoundCounts: {}, clRoundError: '', svc: { services: [], providers: [], sessions: [], visits: [], error: '' } });
   const S = { kind: 'supabase', me: { ready: false, role: 'none' }, data: empty() };
   let sb = null;
   let notify = () => {};
@@ -107,6 +107,48 @@
       return [];
     }
   }
+  const isoPad = (n) => String(n).padStart(2, '0');
+  const isoOfLocal = (d) => d.getFullYear() + '-' + isoPad(d.getMonth() + 1) + '-' + isoPad(d.getDate());
+  function addDaysISO(s, n) {
+    const [y, m, d] = String(s).split('-').map(Number);
+    return isoOfLocal(new Date(y, (m || 1) - 1, (d || 1) + n));
+  }
+  function defaultMarksRange() {
+    const today = isoOfLocal(new Date());
+    const dow = new Date().getDay();
+    const sun = dow >= 5 ? addDaysISO(today, 7 - dow) : addDaysISO(today, -dow);
+    return { from: sun, to: addDaysISO(sun, 4) };
+  }
+  let marksFrom = '';
+  let marksTo = '';
+  function svcMarkFrom(r) {
+    return {
+      date: String(r.visit_date || '').slice(0, 10),
+      half: r.half || '',
+      memberId: r.member_id || '',
+      clinic: r.excused_clinic || '',
+      serviceId: r.service_id || '',
+    };
+  }
+  async function loadServiceVisitMarks(from, to) {
+    try {
+      const rows = must(await sb.rpc('service_visit_clinic_marks', { p_from: from, p_to: to })) || [];
+      return rows.map(svcMarkFrom).filter((r) => r.memberId && r.clinic && r.half && /^\d{4}-\d{2}-\d{2}$/.test(r.date));
+    } catch (e) {
+      return [];
+    }
+  }
+  S.ensureSvcMarks = async (from, to) => {
+    if (!session || !from || !to || to < from) return;
+    if (marksFrom && marksTo && from >= marksFrom && to <= marksTo) return;
+    const nextFrom = marksFrom && marksFrom < from ? marksFrom : from;
+    const nextTo = marksTo && marksTo > to ? marksTo : to;
+    const rows = await loadServiceVisitMarks(nextFrom, nextTo);
+    marksFrom = nextFrom;
+    marksTo = nextTo;
+    if (S.data) S.data.svcMarks = rows;
+    notify();
+  };
 
   async function load(reason) {
     const at = rev;
@@ -141,7 +183,8 @@
       const error = { message: (err && err.message) || 'The monthly counts are not available.' };
       return [{ data: null, error }, { data: null, error }];
     });
-    const [packed, adminRows, countRes, approvedLeave, clinicEditRows] = await Promise.all([
+    const marksRange = (marksFrom && marksTo) ? { from: marksFrom, to: marksTo } : defaultMarksRange();
+    const [packed, adminRows, countRes, approvedLeave, clinicEditRows, svcMarks] = await Promise.all([
       Promise.all([
         fetchAll('members', 'sort'), fetchAll('config'), fetchAll('periods', 'date_from'), fetchAll('oncall', 'week_start'),
         fetchAll('presentations', 'date'), fetchAll('records', 'submitted_at'),
@@ -150,11 +193,15 @@
       countP,
       loadApprovedLeave(),
       loadClinicEdits(),
+      loadServiceVisitMarks(marksRange.from, marksRange.to),
     ]);
     if (stale()) return false;
+    marksFrom = marksRange.from;
+    marksTo = marksRange.to;
     const [members, config, periods, oncall, pres, records] = packed;
     const d = empty();
     d.approvedLeave = approvedLeave;
+    d.svcMarks = svcMarks;
     d.members = members.map(memberFromRow);
     config.forEach((row) => { d.cfg[row.key] = row.value; });
     d.periods = periods.map(periodFromRow);
