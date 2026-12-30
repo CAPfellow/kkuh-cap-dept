@@ -167,11 +167,15 @@ begin
   select count(*) into n from pg_temp.marks_as('00000000-0000-4000-8000-0000000000d1', '2026-12-20', '2026-12-24');
   if n <> 0 then raise exception 'locked account read marks: %', n; end if;
 
-  update public.profiles set access_remove = array['schedule', 'clinicnew', 'leave', 'cases', 'oncall', 'clcounts']
+  update public.profiles
+     set access_remove = array[
+       'schedule', 'clinicnew', 'leave', 'cases', 'oncall', 'clcounts',
+       'people', 'rosters', 'consults'
+     ]
    where user_id = '00000000-0000-4000-8000-0000000000a1';
   select count(*) into n from pg_temp.marks_as('00000000-0000-4000-8000-0000000000a1', '2026-12-20', '2026-12-24');
   if n <> 0 then raise exception 'account without schedule pages read marks: %', n; end if;
-  update public.profiles set access_remove = '{}'
+  update public.profiles set access_remove = '{}', access_add = '{}'
    where user_id = '00000000-0000-4000-8000-0000000000a1';
 
   e := pg_temp.try_as('', 'anon',
@@ -181,6 +185,58 @@ begin
   end if;
 end
 $applied$;
+
+-- Each page that opens a schedule read policy must also open the marks.
+do $pages$
+declare
+  page text;
+  n int;
+  allowed text[] := array[
+    'schedule', 'clinicnew', 'leave', 'cases', 'oncall', 'clcounts',
+    'people', 'rosters', 'consults'
+  ];
+  closed text[] := array[
+    'schedule', 'clinicnew', 'leave', 'cases', 'oncall', 'clcounts',
+    'people', 'rosters', 'consults', 'pres', 'mine', 'fellow',
+    'fellowleave', 'fellowconsult', 'fellowreport', 'fellowscreen', 'svc'
+  ];
+begin
+  foreach page in array allowed loop
+    update public.profiles
+       set access_add = array[page],
+           access_remove = array(select p from unnest(closed) p where p <> page)
+     where user_id = '00000000-0000-4000-8000-0000000000f1';
+    perform set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000f1', true);
+    if not (
+      public.app_page_any(array['schedule','clinicnew','leave','cases','oncall','clcounts'])
+      or public.config_key_open('clinics')
+      or public.config_key_open('fixed')
+      or public.config_key_open('groupTherapy')
+      or public.config_key_open('rosters')
+    ) then
+      raise exception 'page % does not open a schedule read policy', page;
+    end if;
+    perform set_config('request.jwt.claim.sub', '', true);
+    select count(*) into n from pg_temp.marks_as('00000000-0000-4000-8000-0000000000f1', '2026-12-20', '2026-12-24');
+    if n <> 2 then
+      raise exception 'page % should read marks, got %', page, n;
+    end if;
+  end loop;
+
+  update public.profiles
+     set access_add = array['pres'],
+         access_remove = closed
+   where user_id = '00000000-0000-4000-8000-0000000000f1';
+  select count(*) into n from pg_temp.marks_as('00000000-0000-4000-8000-0000000000f1', '2026-12-20', '2026-12-24');
+  if n <> 0 then
+    raise exception 'Monday activities alone read marks: %', n;
+  end if;
+
+  update public.profiles
+     set access_add = '{}', access_remove = '{}'
+   where user_id = '00000000-0000-4000-8000-0000000000f1';
+end
+$pages$;
 
 do $resident_table$
 declare

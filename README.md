@@ -29,7 +29,7 @@ Reminder emails stay, including Gmail SMTP, the `reminder-mail` edge function, a
 
 ## Service visit marks on the clinic schedule
 
-For an existing department database, apply `database/2026-12-30-service-visit-clinic-highlight.sql`. That adds `public.service_visit_clinic_marks(date, date)`, which lets anyone who can read the clinic schedule see that a resident is away on a service visit. It does not open the Service visit page or the visit notes. Rollback: `database/2026-12-30-service-visit-clinic-highlight-rollback.sql`.
+For an existing department database, apply `database/2026-12-30-service-visit-clinic-highlight.sql`. That adds `public.service_visit_clinic_marks(date, date)`, which lets anyone who can read the clinic schedule tables see that a resident is away on a service visit. The function uses the same read checks as `periods`, `clinic_edits`, and the schedule config keys (`clinics`, `fixed`, `groupTherapy`, `rosters`). It does not open the Service visit page or the visit notes. Rollback: `database/2026-12-30-service-visit-clinic-highlight-rollback.sql`.
 
 ## Clinic email attachments and CL access
 

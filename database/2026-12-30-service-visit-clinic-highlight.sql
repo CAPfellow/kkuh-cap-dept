@@ -10,10 +10,15 @@
 --   visit_date, half, member_id, excused_clinic, service_id
 -- Cancelled visits are left out. Notes, provider, and names are not returned.
 --
--- Who may call it: the same accounts that can read the clinic schedule
--- (periods_read): admin, or an unlocked account with any of
--- schedule, clinicnew, leave, cases, oncall, clcounts.
--- anon cannot execute it.
+-- Who may call it: the same accounts that can read the tables the clinic
+-- schedule loads.
+--   periods_read and clinic_edits_read:
+--     app_page_any(schedule, clinicnew, leave, cases, oncall, clcounts)
+--   config clinics: those pages plus people
+--   config fixed and groupTherapy: schedule
+--   config rosters: rosters, schedule, clinicnew, consults, oncall, cases, leave
+-- The check is the OR of those policy conditions, so anyone who can read
+-- the schedule rows can read the marks. anon cannot execute it.
 --
 -- Rollback: database/2026-12-30-service-visit-clinic-highlight-rollback.sql
 
@@ -26,6 +31,7 @@ do $pre$
 begin
   if to_regclass('public.resident_service_visits') is null
      or to_regprocedure('public.app_page_any(text[])') is null
+     or to_regprocedure('public.config_key_open(text)') is null
      or to_regprocedure('public.app_role()') is null then
     raise exception 'Apply database/dept/schema.sql (the department schema) first.';
   end if;
@@ -50,9 +56,18 @@ begin
   if auth.uid() is null then
     return;
   end if;
-  if not coalesce(public.app_page_any(array[
-    'schedule', 'clinicnew', 'leave', 'cases', 'oncall', 'clcounts'
-  ]), false) then
+  -- Mirror periods_read, clinic_edits_read, and the config keys the
+  -- clinic schedule reads. settings and access stay open with Home and
+  -- are not a schedule grant.
+  if not coalesce(
+       public.app_page_any(array[
+         'schedule', 'clinicnew', 'leave', 'cases', 'oncall', 'clcounts'
+       ])
+       or public.config_key_open('clinics')
+       or public.config_key_open('fixed')
+       or public.config_key_open('groupTherapy')
+       or public.config_key_open('rosters')
+     , false) then
     return;
   end if;
   if p_from is null or p_to is null or p_to < p_from then
@@ -74,7 +89,7 @@ end;
 $$;
 
 comment on function public.service_visit_clinic_marks(date, date) is
-  'Service visit marks for the clinic schedule. Returns visit_date, half, member_id, excused_clinic, service_id for non-cancelled visits. Same readers as the clinic schedule. No notes.';
+  'Service visit marks for the clinic schedule. Returns visit_date, half, member_id, excused_clinic, service_id for non-cancelled visits. Same readers as periods, clinic_edits, and the schedule config keys. No notes.';
 
 revoke all on function public.service_visit_clinic_marks(date, date) from public, anon, authenticated;
 
