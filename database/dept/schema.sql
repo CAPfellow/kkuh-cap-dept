@@ -1328,9 +1328,11 @@ create unique index if not exists resident_service_visits_member_service_uidx
 create unique index if not exists resident_service_visits_provider_slot_uidx
   on public.resident_service_visits (provider_id, visit_date, half) where status <> 'cancelled';
 
--- At most one resident is excused per morning and one per afternoon.
-create unique index if not exists resident_service_visits_slot_uidx
-  on public.resident_service_visits (visit_date, half) where status <> 'cancelled';
+-- At most one resident is excused from a given clinic per morning and per afternoon.
+-- Two residents may share a date and half when they are excused from different clinics.
+drop index if exists public.resident_service_visits_slot_uidx;
+create unique index if not exists resident_service_visits_slot_clinic_uidx
+  on public.resident_service_visits (visit_date, half, excused_clinic) where status <> 'cancelled';
 
 create index if not exists resident_service_visits_date_idx
   on public.resident_service_visits (visit_date);
